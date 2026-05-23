@@ -9,6 +9,7 @@ Usage:
     python train.py --resume results/.../checkpoints/epoch_010.pt --epochs 10
 """
 
+from torch.utils.data import WeightedRandomSampler
 import argparse
 import os
 
@@ -32,7 +33,7 @@ PROJECT_ROOT = Path(__file__).parent.parent
 
 def main():
     parser = argparse.ArgumentParser(description="Train EEG Transformer")
-    parser.add_argument("--model-arch", type=str, default="transformer_cnn",
+    parser.add_argument("--model-arch", type=str, default="transformer_cnn_cls",
                         choices=list_models(), help="Architecture to use")
     parser.add_argument("--run-name", type=str, default=None,
                         help="Custom run directory name (auto if omitted)")
@@ -44,11 +45,11 @@ def main():
     parser.add_argument("--fold", type=int, default=0,
                         help="Which fold to train on (e.g., 0, 1, 2...)")
     parser.add_argument("--batch-size", type=int, default=256)
-    parser.add_argument("--lr", type=float, default=3e-5)
-    parser.add_argument("--weight-decay", type=float, default=1e-3)
-    parser.add_argument("--d-model", type=int, default=32)
+    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--weight-decay", type=float, default=1e-4)
+    parser.add_argument("--d-model", type=int, default=64)
     parser.add_argument("--n-heads", type=int, default=2)
-    parser.add_argument("--label-smoothing", type=float, default=0.1)
+    parser.add_argument("--label-smoothing", type=float, default=0.0)
     parser.add_argument("--patience", type=int, default=12,
                         help="Early stopping patience (0 = disabled)")
     args = parser.parse_args()
@@ -85,18 +86,23 @@ def main():
         print(f"  {name}: {len(ds)} epochs -> {dist}")
 
     # 4. Class weights
-    train_labels = train_dataset.y
-    unique_labels, label_counts = np.unique(train_labels, return_counts=True)
-    weights = len(train_labels) / (N_CLASSES * label_counts.astype(np.float64))
-    class_weights = torch.tensor(weights, dtype=torch.float32).to(device)
+    train_labels = train_dataset.y  # Use numpy array directly from dataset
 
-    print("\n--- Class Weights ---")
-    for label, w in zip(unique_labels, weights):
-        print(f"  {LABEL_NAMES.get(label, label)}: {w:.2f}")
+    # Liczymy ile jest próbki każdej klasy w treningu
+    class_counts = np.bincount(train_labels)
+    class_weights = len(train_labels) / (N_CLASSES * class_counts)  # Standard balanced weights
+    class_weights = torch.tensor(class_weights, dtype=torch.float32)
 
-    # 5. DataLoaders
-    train_loader = DataLoader(train_dataset, batch_size=args.batch_size,
-                              shuffle=True, num_workers=2)
+    # Debug: print weights
+    print(f"\nClass counts: {class_counts}")
+    print(f"Class weights (for loss): {class_weights.numpy()}")
+
+    # 5. DataLoaders with weighted sampling
+    sample_weights = class_weights.numpy()[train_labels]
+    weighted_sampler = WeightedRandomSampler(
+        weights=sample_weights, num_samples=len(train_labels), replacement=True)
+    train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=False,
+                               sampler=weighted_sampler, num_workers=2)
     val_loader = DataLoader(val_dataset, batch_size=args.batch_size,
                             shuffle=False)
     test_loader = DataLoader(test_dataset, batch_size=args.batch_size,
@@ -113,10 +119,23 @@ def main():
     n_params = sum(p.numel() for p in model.parameters())
     print(f"Model: {args.model_arch} ({n_params:,} params)")
 
-    criterion = nn.CrossEntropyLoss(weight=class_weights,
+    criterion = nn.CrossEntropyLoss(
                                     label_smoothing=args.label_smoothing)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
                                   weight_decay=args.weight_decay)
+
+    scheduler_epochs = max(args.epochs, 2)
+    pct_start = 0.1
+    if pct_start * scheduler_epochs <= 1.0:
+        pct_start = 1.1 / scheduler_epochs
+
+    scheduler = torch.optim.lr_scheduler.OneCycleLR(
+        optimizer,
+        max_lr=args.lr,  # Scale with base lr
+        epochs=scheduler_epochs,
+        steps_per_epoch=len(train_loader),
+        pct_start=pct_start
+    )
 
     # 7. Run directory
     results_root = os.path.join(PROJECT_ROOT, "results")
@@ -134,6 +153,8 @@ def main():
             model.load_state_dict(ckpt["model_state_dict"])
             if "optimizer_state_dict" in ckpt:
                 optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+            if "scheduler_state_dict" in ckpt:
+                scheduler.load_state_dict(ckpt["scheduler_state_dict"])
             if "epoch" in ckpt:
                 start_epoch = ckpt["epoch"] + 1
         else:
@@ -158,7 +179,7 @@ def main():
 
     for epoch in range(start_epoch, end_epoch + 1):
         t_loss, t_acc = train_epoch(model, train_loader, criterion,
-                                    optimizer, device)
+                                    optimizer, device, scheduler=scheduler)
         v_loss, v_acc = evaluate(model, val_loader, criterion, device)
         _, te_acc = evaluate(model, test_loader, criterion, device)
 
@@ -172,13 +193,6 @@ def main():
               f"Val {v_loss:.4f} / {v_acc*100:.1f}% | "
               f"Test {te_acc*100:.1f}%")
 
-        # Save epoch checkpoint
-        torch.save({
-            "epoch": epoch,
-            "model_state_dict": model.state_dict(),
-            "optimizer_state_dict": optimizer.state_dict(),
-            "train_loss": t_loss, "val_loss": v_loss,
-        }, os.path.join(ckpt_dir, f"epoch_{epoch:03d}.pt"))
 
         # Track best
         if v_acc > best_val_acc:
@@ -188,13 +202,14 @@ def main():
                     "epoch": epoch,
                     "model_state_dict": model.state_dict(),
                     "optimizer_state_dict": optimizer.state_dict(),
+                    "scheduler_state_dict": scheduler.state_dict(),
                     "train_loss": t_loss, "val_loss": v_loss,
                 }, best_model_path)
                 print(f"  -> Best val acc: {v_acc*100:.2f}%")
 
         # Early stopping
         if early_stopping is not None:
-            early_stopping(v_loss, model, optimizer, epoch, t_loss)
+            early_stopping(v_loss, model, optimizer, epoch, t_loss, scheduler)
             if early_stopping.early_stop:
                 print(f"\nEarly stopping at epoch {epoch}")
                 break

@@ -66,7 +66,7 @@ class EarlyStopping:
         self.early_stop = False
         self.val_loss_min = np.inf
 
-    def __call__(self, val_loss, model, optimizer, epoch, train_loss):
+    def __call__(self, val_loss, model, optimizer, epoch, train_loss, scheduler=None):
         """Check whether training should stop.
 
         Saves a full checkpoint (model + optimizer + metadata) when
@@ -76,7 +76,7 @@ class EarlyStopping:
 
         if self.best_score is None:
             self.best_score = score
-            self._save_checkpoint(val_loss, model, optimizer, epoch, train_loss)
+            self._save_checkpoint(val_loss, model, optimizer, epoch, train_loss, scheduler)
         elif score < self.best_score + self.delta:
             self.counter += 1
             if self.verbose:
@@ -85,40 +85,55 @@ class EarlyStopping:
                 self.early_stop = True
         else:
             self.best_score = score
-            self._save_checkpoint(val_loss, model, optimizer, epoch, train_loss)
+            self._save_checkpoint(val_loss, model, optimizer, epoch, train_loss, scheduler)
             self.counter = 0
 
-    def _save_checkpoint(self, val_loss, model, optimizer, epoch, train_loss):
+    def _save_checkpoint(self, val_loss, model, optimizer, epoch, train_loss, scheduler=None):
         if self.verbose:
             print(f"  Validation loss decreased ({self.val_loss_min:.6f} → {val_loss:.6f}). Saving best model …")
-        torch.save({
+        state = {
             "epoch": epoch,
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
             "train_loss": train_loss,
             "val_loss": val_loss,
-        }, self.path)
+        }
+        if scheduler is not None:
+            state["scheduler_state_dict"] = scheduler.state_dict()
+        torch.save(state, self.path)
         self.val_loss_min = val_loss
 
 
 # ── Training / evaluation loops ───────────────────────────────────────────
 
-def train_epoch(model, loader, criterion, optimizer, device):
+def augment_eeg(x, noise_factor=0.0, max_shift=0):
+    # Augmentation disabled - was too aggressive for weak EEG signals
+    # noise = torch.randn_like(x) * noise_factor
+    # x_aug = x + noise
+    # shift = torch.randint(-max_shift, max_shift, (1,)).item()
+    # x_aug = torch.roll(x_aug, shifts=shift, dims=1)
+    return x
+
+def train_epoch(model, loader, criterion, optimizer, device, scheduler=None):
     """Run one training epoch. Returns (avg_loss, accuracy)."""
     model.train()
     total_loss = 0
     correct = 0
     total = 0
 
-    for batch_X, batch_y in loader:
+    for batch_idx, (batch_X, batch_y) in enumerate(loader):
         batch_X, batch_y = batch_X.to(device), batch_y.to(device)
+        batch_X = augment_eeg(batch_X)
 
         optimizer.zero_grad()
         outputs = model(batch_X)
         loss = criterion(outputs, batch_y)
 
         loss.backward()
+
         optimizer.step()
+        if scheduler is not None:
+            scheduler.step()
 
         total_loss += loss.item() * batch_X.size(0)
         _, predicted = outputs.max(1)

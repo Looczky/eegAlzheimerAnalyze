@@ -8,22 +8,20 @@ Usage:
     print(list_models())
 """
 
-from models.transformer_cnn_improved import ImprovedEEGTransformerWithCNN
 from models.transformer import EEGTransformer
-from models.transformer_cnn import EEGTransformerWithCNN
 from models.transformer_cnn_cls import TransformerCNNCLS
 from models.base import EEGLazyDataset, PositionalEncoding
 from models.transformer_spatial_graph import SpatialGraphTransformer
+from models.simple_cnn import SimpleCNN
 
 # ---------------------------------------------------------------------------
 # Registry: add new architectures here
 # ---------------------------------------------------------------------------
 MODEL_REGISTRY = {
     "transformer": EEGTransformer,
-    "transformer_cnn": EEGTransformerWithCNN,
-    "transformer_cnn_improved": ImprovedEEGTransformerWithCNN,
     "transformer_cnn_cls": TransformerCNNCLS,
     "transformer_spatial_graph": SpatialGraphTransformer,
+    'simple': SimpleCNN
 }
 
 

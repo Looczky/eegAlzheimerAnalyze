@@ -1,0 +1,9 @@
+                 precision    recall  f1-score   support
+
+Alzheimer's (A)       0.55      0.32      0.41      1216
+        FTD (F)       0.26      0.52      0.34       702
+    Healthy (C)       0.73      0.59      0.66      1107
+
+       accuracy                           0.47      3025
+      macro avg       0.51      0.48      0.47      3025
+   weighted avg       0.55      0.47      0.48      3025
