@@ -27,7 +27,7 @@ uv run src/preprocess.py --derived
 ## Trenowanie modelu
 przykład:
 ```
-uv run src/train.py --model_arch transformer_enhanced --epochs 50 --batch_size 32 --learning_rate 1e-4 --weight_decay 0.01 --dropout 0.3 --run_name test_run --derived
+uv run src/train.py --model_arch transformer_enhanced --epochs 50 --batch_size 32 --learning_rate 1e-4 --weight_decay 0.01 --run_name test_run --derived
 ```
 
 ## Rezultaty
