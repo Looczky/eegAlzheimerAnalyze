@@ -6,8 +6,6 @@ class TransformerCNNCLS(nn.Module):
     def __init__(self, n_channels, d_model=64, n_heads=2, n_classes=3):
         super().__init__()
         
-        # 1. Depthwise Temporal Conv: Process time frequency *per channel independently*
-        # Uses groups=n_channels to prevent channel mixing early on
         self.temporal_embedding = nn.Sequential(
             nn.Conv1d(
                 in_channels=n_channels,
@@ -34,13 +32,8 @@ class TransformerCNNCLS(nn.Module):
             nn.GELU(),
             nn.Dropout1d(0.2)
         )
-        
-        # 3. Downsampling: Reduces sequence length (1000 -> 250) to ease Transformer memory/overfitting
+
         self.downsample = nn.AvgPool1d(kernel_size=4)
-        # ... [Keep your temporal_embedding, spatial_mixer, and downsample blocks exactly the same] ...
-        
-        # NEW: Initialize a learnable classification token
-        # Shape: (1 batch, 1 token, d_model features)
         self.cls_token = nn.Parameter(torch.randn(1, 1, d_model))
         
         encoder_layer = nn.TransformerEncoderLayer(

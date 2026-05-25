@@ -106,12 +106,19 @@ def process_and_save_temp(subj, subject_to_label, bids_root, prep_dir, is_derive
         raw.notch_filter(50, verbose=False)
         raw.set_eeg_reference("average", verbose=False)
 
-    epochs = mne.make_fixed_length_epochs(raw, duration=4.0, overlap=1.0, preload=True, verbose=False)
+    epochs = mne.make_fixed_length_epochs(raw, duration=4.0, overlap=0.0, preload=True, verbose=False)
     if not is_derived:
-        epochs.drop_bad(reject=dict(eeg=150e-6), verbose=False)
-    
+            epochs.drop_bad(reject=dict(eeg=150e-6), verbose=False)
+        
     X = epochs.get_data(verbose=False)  # Shape: (epochs, channels, time)
     X = X.transpose(0, 2, 1)            # Shape: (epochs, time, channels)
+
+    # --- NEW: Epoch-wise and Channel-wise Z-scoring ---
+    # axis=1 is the time dimension. We want the mean and std of each channel, for each epoch independently.
+    mean = X.mean(axis=1, keepdims=True)
+    std = X.std(axis=1, keepdims=True) + 1e-8
+    X = (X - mean) / std
+    # --------------------------------------------------
 
     label = subject_to_label[subj]
     y = np.full(len(X), label, dtype=np.int64)

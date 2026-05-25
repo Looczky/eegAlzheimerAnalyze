@@ -104,15 +104,116 @@ class EarlyStopping:
         self.val_loss_min = val_loss
 
 
+class EarlyStoppingF1:
+    """Stops training when validation Macro F1 stops improving.
+
+    Args:
+        patience: How many epochs to wait after last improvement.
+        delta: Minimum change to qualify as an improvement (e.g., 0.001 for 0.1%).
+        path: Path to save the best model checkpoint.
+        verbose: Print a message on each improvement.
+    """
+
+    def __init__(self, patience=10, delta=0.001, path="best_model.pt", verbose=True):
+        self.patience = patience
+        self.delta = delta
+        self.path = path
+        self.verbose = verbose
+        self.counter = 0
+        self.best_score = None
+        self.early_stop = False
+        self.best_metric = -np.inf  # Initialize with negative infinity for maximization
+
+    def __call__(self, val_f1, model, optimizer, epoch, train_loss, scheduler=None):
+        """Check whether training should stop.
+
+        Saves a full checkpoint when validation F1 improves.
+        """
+        score = val_f1
+
+        if self.best_score is None:
+            self.best_score = score
+            self._save_checkpoint(val_f1, model, optimizer, epoch, train_loss, scheduler)
+        elif score <= self.best_score + self.delta:
+            # If score is not better than best_score + delta
+            self.counter += 1
+            if self.verbose:
+                print(f"  EarlyStopping counter: {self.counter}/{self.patience} (Current F1: {score:.4f})")
+            if self.counter >= self.patience:
+                self.early_stop = True
+        else:
+            # If score improved significantly
+            self.best_score = score
+            self._save_checkpoint(val_f1, model, optimizer, epoch, train_loss, scheduler)
+            self.counter = 0
+
+    def _save_checkpoint(self, val_f1, model, optimizer, epoch, train_loss, scheduler=None):
+        if self.verbose:
+            print(f"  Validation Macro F1 improved ({self.best_metric:.6f} → {val_f1:.6f}). Saving best model …")
+        state = {
+            "epoch": epoch,
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "train_loss": train_loss,
+            "val_f1": val_f1, # Saving F1 instead of loss
+        }
+        if scheduler is not None:
+            state["scheduler_state_dict"] = scheduler.state_dict()
+        torch.save(state, self.path)
+        self.best_metric = val_f1
+
 # ── Training / evaluation loops ───────────────────────────────────────────
 
-def augment_eeg(x, noise_factor=0.0, max_shift=0):
-    # Augmentation disabled - was too aggressive for weak EEG signals
-    # noise = torch.randn_like(x) * noise_factor
-    # x_aug = x + noise
-    # shift = torch.randint(-max_shift, max_shift, (1,)).item()
-    # x_aug = torch.roll(x_aug, shifts=shift, dims=1)
-    return x
+class EEGAugment:
+    def __init__(self, p_noise=0.7, p_drop=0.2, p_shift=0.5, 
+                 noise_std=0.005, drop_prob=0.05, max_shift=100):
+        self.p_noise = p_noise
+        self.p_drop = p_drop
+        self.p_shift = p_shift # Probability to apply shift
+        self.noise_std = noise_std
+        self.drop_prob = drop_prob
+        self.max_shift = max_shift
+
+    @torch.no_grad()
+    def gaussian_noise(self, x):
+        apply_noise = (torch.rand(x.shape[0], 1, 1, device=x.device) < self.p_noise)
+        noise = torch.randn_like(x) * self.noise_std
+        return x + (noise * apply_noise.float())
+
+    @torch.no_grad()
+    def channel_dropout(self, x):
+        apply_drop = (torch.rand(x.shape[0], 1, 1, device=x.device) < self.p_drop)
+        chan_mask = (torch.rand(x.shape[0], 1, x.shape[2], device=x.device) > self.drop_prob)
+        final_mask = torch.where(apply_drop, chan_mask.float(), torch.ones_like(chan_mask).float())
+        return x * final_mask
+
+    @torch.no_grad()
+    def time_shift(self, x):
+        # x shape: (Batch, Seq_len, Channels)
+        B, S, C = x.shape
+        
+        # Roll the dice: Which samples get shifted?
+        apply_shift = (torch.rand(B, device=x.device) < self.p_shift)
+        
+        # Calculate random shift amounts for each sample in the batch
+        # randint generates values between -max and +max
+        shift_amounts = torch.randint(-self.max_shift, self.max_shift, (B,), device=x.device)
+        
+        # Apply the shift only where apply_shift is True
+        for i in range(B):
+            if apply_shift[i]:
+                # We shift along dim=1 (Seq_len)
+                x[i] = torch.roll(x[i], shifts=shift_amounts[i].item(), dims=0)
+        return x
+
+    @torch.no_grad()
+    def __call__(self, x):
+        # Apply augmentations sequentially
+        x = self.gaussian_noise(x)
+        x = self.channel_dropout(x)
+        x = self.time_shift(x)
+        return x
+    
 
 def train_epoch(model, loader, criterion, optimizer, device, scheduler=None):
     """Run one training epoch. Returns (avg_loss, accuracy)."""
@@ -121,9 +222,11 @@ def train_epoch(model, loader, criterion, optimizer, device, scheduler=None):
     correct = 0
     total = 0
 
+    augmentor = EEGAugment()
+
     for batch_idx, (batch_X, batch_y) in enumerate(loader):
         batch_X, batch_y = batch_X.to(device), batch_y.to(device)
-        batch_X = augment_eeg(batch_X)
+        batch_X = augmentor(batch_X)
 
         optimizer.zero_grad()
         outputs = model(batch_X)

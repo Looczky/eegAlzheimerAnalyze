@@ -9,7 +9,8 @@ Usage:
     python train.py --resume results/.../checkpoints/epoch_010.pt --epochs 10
 """
 
-from torch.utils.data import WeightedRandomSampler
+
+from sympy.calculus import accumulationbounds
 import argparse
 import os
 
@@ -19,17 +20,41 @@ import torch
 import torch.nn as nn
 from pathlib import Path
 from torch.utils.data import DataLoader
+from sklearn.metrics import f1_score
 
 from models import get_model, list_models
 from models.base import EEGLazyDataset
 from utils import (
-    LABEL_NAMES, N_CLASSES, EarlyStopping, create_run_dir,
+    LABEL_NAMES, N_CLASSES, EarlyStopping, EarlyStoppingF1, create_run_dir,
     evaluate, plot_accuracies, plot_confusion_matrix, plot_losses,
     save_classification_report, save_model_metadata, train_epoch,
 )
 
 PROJECT_ROOT = Path(__file__).parent.parent
 
+
+class FocalLoss(nn.Module):
+    """
+    Multiclass Focal Loss implementation.
+    Down-weights easy examples and focuses gradients on hard-to-classify classes (like FTD).
+    """
+    def __init__(self, alpha=None, gamma=2.0, label_smoothing=0.0):
+        super().__init__()
+        self.gamma = gamma
+        # Use reduction='none' to scale elements individually before taking the mean
+        self.ce = nn.CrossEntropyLoss(reduction='none', label_smoothing=label_smoothing)
+        self.register_buffer('alpha', alpha)
+
+    def forward(self, inputs, targets):
+        ce_loss = self.ce(inputs, targets)
+        pt = torch.exp(-ce_loss)  # Modulating factor proxy
+        focal_loss = ((1 - pt) ** self.gamma) * ce_loss
+
+        if self.alpha is not None:
+            alpha_t = self.alpha[targets]
+            focal_loss = alpha_t * focal_loss
+
+        return focal_loss.mean()
 
 def main():
     parser = argparse.ArgumentParser(description="Train EEG Transformer")
@@ -93,16 +118,7 @@ def main():
     class_weights = len(train_labels) / (N_CLASSES * class_counts)  # Standard balanced weights
     class_weights = torch.tensor(class_weights, dtype=torch.float32)
 
-    # Debug: print weights
-    print(f"\nClass counts: {class_counts}")
-    print(f"Class weights (for loss): {class_weights.numpy()}")
-
-    # 5. DataLoaders with weighted sampling
-    sample_weights = class_weights.numpy()[train_labels]
-    weighted_sampler = WeightedRandomSampler(
-        weights=sample_weights, num_samples=len(train_labels), replacement=True)
-    train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=False,
-                               sampler=weighted_sampler, num_workers=2)
+    train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True, num_workers=2)
     val_loader = DataLoader(val_dataset, batch_size=args.batch_size,
                             shuffle=False)
     test_loader = DataLoader(test_dataset, batch_size=args.batch_size,
@@ -119,33 +135,32 @@ def main():
     n_params = sum(p.numel() for p in model.parameters())
     print(f"Model: {args.model_arch} ({n_params:,} params)")
 
-    criterion = nn.CrossEntropyLoss(
-                                    label_smoothing=args.label_smoothing)
+
+    # manual_weights = torch.tensor([1.0, 1.8, 1.0], dtype=torch.float32).to(device)
+    criterion = FocalLoss(alpha=class_weights, gamma=1.5, 
+                          label_smoothing=args.label_smoothing).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
                                   weight_decay=args.weight_decay)
 
-    scheduler_epochs = max(args.epochs, 2)
-    pct_start = 0.1
-    if pct_start * scheduler_epochs <= 1.0:
-        pct_start = 1.1 / scheduler_epochs
-
-    scheduler = torch.optim.lr_scheduler.OneCycleLR(
-        optimizer,
-        max_lr=args.lr,  # Scale with base lr
-        epochs=scheduler_epochs,
-        steps_per_epoch=len(train_loader),
-        pct_start=pct_start
-    )
 
     # 7. Run directory
     results_root = os.path.join(PROJECT_ROOT, "results")
-    run_dir = create_run_dir(results_root, args.model_arch, args.run_name)
+
+    if args.resume:
+        run_dir = str(Path(args.resume).resolve().parents[1])
+    else:
+        run_dir = create_run_dir(results_root, args.model_arch, args.run_name)
+    
     ckpt_dir = os.path.join(run_dir, "checkpoints")
     plots_dir = os.path.join(run_dir, "plots")
     print(f"Run dir: {run_dir}")
 
     # 8. Resume
     start_epoch = 1
+
+    total_epochs = start_epoch + args.epochs - 1
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(total_epochs,2), eta_min=1e-6)
+
     if args.resume and os.path.exists(args.resume):
         print(f"\nResuming from: {args.resume}")
         ckpt = torch.load(args.resume, map_location=device, weights_only=True)
@@ -164,14 +179,39 @@ def main():
     best_model_path = os.path.join(ckpt_dir, "best_model.pt")
     early_stopping = None
     if args.patience > 0:
-        early_stopping = EarlyStopping(patience=args.patience,
+        early_stopping = EarlyStoppingF1(patience=args.patience,
                                        path=best_model_path, verbose=True)
         print(f"Early stopping: patience={args.patience}")
 
     # 10. Training loop
     end_epoch = start_epoch + args.epochs - 1
-    best_val_acc, best_epoch = 0.0, start_epoch
-    train_losses, val_losses, val_accs, test_accs = [], [], [], []
+    metrics_path = os.path.join(run_dir, "metrics.csv")
+
+    # Default empty history
+    train_losses, val_losses = [], []
+    val_accs, test_accs = [], []
+    epochs_range = []
+
+    best_val_acc = 0.0
+    best_epoch = start_epoch
+
+    # Resume history if metrics.csv exists
+    if args.resume and os.path.exists(metrics_path):
+        old_metrics = pd.read_csv(metrics_path)
+
+        epochs_range = old_metrics["Epoch"].tolist()
+        train_losses = old_metrics["Train_Loss"].tolist()
+        val_losses = old_metrics["Val_Loss"].tolist()
+        val_accs = (old_metrics["Val_Acc"] / 100.0).tolist()
+        test_accs = (old_metrics["Test_Acc"] / 100.0).tolist()
+
+        # Recover best validation accuracy
+        best_idx = old_metrics["Val_Acc"].idxmax()
+        best_val_acc = old_metrics.loc[best_idx, "Val_Acc"] / 100.0
+        best_epoch = int(old_metrics.loc[best_idx, "Epoch"])
+
+        print(f"\nLoaded previous metrics ({len(old_metrics)} epochs)")
+        print(f"Best previous val acc: {best_val_acc*100:.2f}% at epoch {best_epoch}")
 
     print("\n" + "=" * 60)
     print("  TRAINING START")
@@ -180,21 +220,33 @@ def main():
     for epoch in range(start_epoch, end_epoch + 1):
         t_loss, t_acc = train_epoch(model, train_loader, criterion,
                                     optimizer, device, scheduler=scheduler)
-        v_loss, v_acc = evaluate(model, val_loader, criterion, device)
-        _, te_acc = evaluate(model, test_loader, criterion, device)
+        
+        # --- CHANGE 1: Get predictions from Validation set ---
+        # We need predictions to calculate F1. 
+        # Your evaluate() function supports return_preds=True (used later in the script).
+        v_loss, v_acc, val_y_true, val_y_pred = evaluate(model, val_loader, criterion, device, return_preds=True)
+        
+        # Test set evaluation (predictions not strictly needed here for ES, but good for logging)
+        _, te_acc, _, _ = evaluate(model, test_loader, criterion, device, return_preds=True)
+
+        # --- CHANGE 2: Calculate Macro F1 Score ---
+        val_f1 = f1_score(val_y_true, val_y_pred, average='macro')
+
+        epochs_range.append(epoch)
 
         train_losses.append(t_loss)
         val_losses.append(v_loss)
         val_accs.append(v_acc)
         test_accs.append(te_acc)
 
+        # --- CHANGE 3: Update Print Statement to show F1 ---
         print(f"Epoch {epoch:03d}/{end_epoch:03d} | "
               f"Train {t_loss:.4f} / {t_acc*100:.1f}% | "
-              f"Val {v_loss:.4f} / {v_acc*100:.1f}% | "
+              f"Val {v_loss:.4f} / {v_acc*100:.1f}% (F1: {val_f1:.4f}) | "
               f"Test {te_acc*100:.1f}%")
 
 
-        # Track best
+        # Track best (Keep existing logic for backup, or remove if you only want F1 based)
         if v_acc > best_val_acc:
             best_val_acc, best_epoch = v_acc, epoch
             if early_stopping is None:
@@ -207,9 +259,9 @@ def main():
                 }, best_model_path)
                 print(f"  -> Best val acc: {v_acc*100:.2f}%")
 
-        # Early stopping
+        # --- CHANGE 4: Pass val_f1 instead of v_loss to EarlyStopping ---
         if early_stopping is not None:
-            early_stopping(v_loss, model, optimizer, epoch, t_loss, scheduler)
+            early_stopping(val_f1, model, optimizer, epoch, t_loss, scheduler)
             if early_stopping.early_stop:
                 print(f"\nEarly stopping at epoch {epoch}")
                 break
@@ -217,7 +269,6 @@ def main():
     print("=" * 60)
 
     # 11. Plots
-    epochs_range = list(range(start_epoch, start_epoch + len(train_losses)))
     plot_losses(epochs_range, train_losses, val_losses,
                 os.path.join(plots_dir, "loss.png"))
     plot_accuracies(epochs_range, val_accs, test_accs,
