@@ -1,0 +1,5 @@
+Group: AF
+Model Architecture: AF2
+Alpha (CE/SupCon Weight): 0.5
+Test Accuracy: 0.5279 ± 0.0218
+Macro F1-Score: 0.4854 ± 0.0224

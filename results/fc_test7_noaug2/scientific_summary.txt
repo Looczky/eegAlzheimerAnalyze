@@ -1,0 +1,4 @@
+Group: CF
+Model Architecture: AFT
+Test Accuracy: 0.6552 ± 0.0413
+Macro F1-Score: 0.6360 ± 0.0443

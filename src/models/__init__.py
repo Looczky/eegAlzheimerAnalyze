@@ -14,6 +14,8 @@ from models.base import EEGLazyDataset, PositionalEncoding
 from models.transformer_spatial_graph import SpatialGraphTransformer
 from models.simple_cnn import SimpleCNN
 from models.transformer_enhanced import EnhancedTransformerCNNCLS
+from models.AF_transformer import AFTransformer
+from models.AF2 import AF2
 
 # ---------------------------------------------------------------------------
 # Registry: add new architectures here
@@ -23,7 +25,9 @@ MODEL_REGISTRY = {
     "transformer_cnn_cls": TransformerCNNCLS,
     "transformer_spatial_graph": SpatialGraphTransformer,
     'simple': SimpleCNN,
-    'enhanced': EnhancedTransformerCNNCLS
+    'enhanced': EnhancedTransformerCNNCLS,
+    'AFT': AFTransformer,
+    'AF2': AF2
 }
 
 

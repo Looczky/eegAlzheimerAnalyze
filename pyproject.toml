@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "datalad>=1.4.1",
+    "einops>=0.8.2",
     "matplotlib>=3.10.9",
     "mne>=1.12.1",
     "mne-bids>=0.18.0",

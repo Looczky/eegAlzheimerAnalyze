@@ -10,7 +10,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import seaborn as sns
 import torch
+import torch.functional as F
 from sklearn.metrics import classification_report, confusion_matrix
+import argparse
+import math
 
 
 # ── Label configuration (single source of truth) ──────────────────────────
@@ -164,54 +167,128 @@ class EarlyStoppingF1:
 
 # ── Training / evaluation loops ───────────────────────────────────────────
 
+
 class EEGAugment:
-    def __init__(self, p_noise=0.7, p_drop=0.2, p_shift=0.5, 
-                 noise_std=0.005, drop_prob=0.05, max_shift=100):
-        self.p_noise = p_noise
-        self.p_drop = p_drop
-        self.p_shift = p_shift # Probability to apply shift
-        self.noise_std = noise_std
-        self.drop_prob = drop_prob
-        self.max_shift = max_shift
+    def __init__(self):
+        self._pipeline = []
+        self._p = {}        # stores p per augmentation name
+        self._cfg = {}      # stores extra params like std, max_shift
+
+    def with_gaussian_noise(self, p=0.7, std=0.005):
+        self._p['gaussian_noise']   = p
+        self._cfg['noise_std']      = std
+        self._pipeline.append('gaussian_noise')
+        return self
+
+    def with_channel_dropout(self, p=0.2, drop_prob=0.05):
+        self._p['channel_dropout']  = p
+        self._cfg['drop_prob']      = drop_prob
+        self._pipeline.append('channel_dropout')
+        return self
+
+    def with_time_shift(self, p=0.5, max_shift=100):
+        self._p['time_shift']       = p
+        self._cfg['max_shift']      = max_shift
+        self._pipeline.append('time_shift')
+        return self
+
+    def with_ft_surrogate(self, p=0.5):
+        self._p['ft_surrogate']     = p
+        self._pipeline.append('ft_surrogate')
+        return self
+
+    def with_time_reverse(self, p=0.3):
+        self._p['time_reverse']     = p
+        self._pipeline.append('time_reverse')
+        return self
+
+    def with_sign_flip(self, p=0.3):
+        self._p['sign_flip']        = p
+        self._pipeline.append('sign_flip')
+        return self
+
+    def with_channel_shuffle(self, p=0.3):
+        self._p['channel_shuffle']  = p
+        self._pipeline.append('channel_shuffle')
+        return self
+
+    def build(self):
+        if not self._pipeline:
+            raise ValueError("No augmentations added. Use .with_*() methods before .build()")
+        return self
+
+    # ── Augmentations — no p argument, uses stored value ──────────────────────
 
     @torch.no_grad()
     def gaussian_noise(self, x):
-        apply_noise = (torch.rand(x.shape[0], 1, 1, device=x.device) < self.p_noise)
-        noise = torch.randn_like(x) * self.noise_std
-        return x + (noise * apply_noise.float())
+        p     = self._p.get('gaussian_noise', 1.0)
+        std   = self._cfg.get('noise_std', 0.005)
+        apply = (torch.rand(x.shape[0], 1, 1, device=x.device) < p)
+        noise = torch.randn_like(x) * std
+        return x + (noise * apply.float())
 
     @torch.no_grad()
     def channel_dropout(self, x):
-        apply_drop = (torch.rand(x.shape[0], 1, 1, device=x.device) < self.p_drop)
-        chan_mask = (torch.rand(x.shape[0], 1, x.shape[2], device=x.device) > self.drop_prob)
-        final_mask = torch.where(apply_drop, chan_mask.float(), torch.ones_like(chan_mask).float())
+        p          = self._p.get('channel_dropout', 1.0)
+        drop_prob  = self._cfg.get('drop_prob', 0.05)
+        apply_drop = (torch.rand(x.shape[0], 1, 1, device=x.device) < p)
+        chan_mask   = (torch.rand(x.shape[0], 1, x.shape[2], device=x.device) > drop_prob)
+        final_mask  = torch.where(apply_drop, chan_mask.float(), torch.ones_like(chan_mask).float())
         return x * final_mask
 
     @torch.no_grad()
     def time_shift(self, x):
-        # x shape: (Batch, Seq_len, Channels)
-        B, S, C = x.shape
-        
-        # Roll the dice: Which samples get shifted?
-        apply_shift = (torch.rand(B, device=x.device) < self.p_shift)
-        
-        # Calculate random shift amounts for each sample in the batch
-        # randint generates values between -max and +max
-        shift_amounts = torch.randint(-self.max_shift, self.max_shift, (B,), device=x.device)
-        
-        # Apply the shift only where apply_shift is True
+        p          = self._p.get('time_shift', 1.0)
+        max_shift  = self._cfg.get('max_shift', 100)
+        B, S, C    = x.shape
+        apply      = (torch.rand(B, device=x.device) < p)
+        shifts     = torch.randint(-max_shift, max_shift, (B,), device=x.device)
         for i in range(B):
-            if apply_shift[i]:
-                # We shift along dim=1 (Seq_len)
-                x[i] = torch.roll(x[i], shifts=shift_amounts[i].item(), dims=0)
+            if apply[i]:
+                x[i] = torch.roll(x[i], shifts=shifts[i].item(), dims=0)
         return x
 
     @torch.no_grad()
+    def ft_surrogate(self, x):
+        p          = self._p.get('ft_surrogate', 1.0)
+        apply      = (torch.rand(x.shape[0], 1, 1, device=x.device) < p)
+        f          = torch.fft.rfft(x, dim=1)
+        amplitude  = f.abs()
+        rand_phase = torch.rand_like(f.real) * 2 * math.pi
+        f_surr     = torch.polar(amplitude, rand_phase)
+        x_surr     = torch.fft.irfft(f_surr, n=x.shape[1], dim=1)
+        return torch.where(apply.bool(), x_surr, x)
+
+    @torch.no_grad()
+    def time_reverse(self, x):
+        p         = self._p.get('time_reverse', 1.0)
+        apply     = (torch.rand(x.shape[0], 1, 1, device=x.device) < p)
+        x_flipped = torch.flip(x, dims=[1])
+        return torch.where(apply.bool(), x_flipped, x)
+
+    @torch.no_grad()
+    def sign_flip(self, x):
+        p     = self._p.get('sign_flip', 1.0)
+        apply = (torch.rand(x.shape[0], 1, 1, device=x.device) < p)
+        return torch.where(apply.bool(), -x, x)
+
+    @torch.no_grad()
+    def channel_shuffle(self, x):
+        p       = self._p.get('channel_shuffle', 1.0)
+        B, S, C = x.shape
+        apply   = (torch.rand(B, device=x.device) < p)
+        for i in range(B):
+            if apply[i]:
+                perm = torch.randperm(C, device=x.device)
+                x[i] = x[i, :, perm]
+        return x
+
+    # ── Pipeline ───────────────────────────────────────────────────────────────
+
+    @torch.no_grad()
     def __call__(self, x):
-        # Apply augmentations sequentially
-        x = self.gaussian_noise(x)
-        x = self.channel_dropout(x)
-        x = self.time_shift(x)
+        for name in self._pipeline:
+            x = getattr(self, name)(x)
         return x
     
 
@@ -222,7 +299,15 @@ def train_epoch(model, loader, criterion, optimizer, device, scheduler=None):
     correct = 0
     total = 0
 
-    augmentor = EEGAugment()
+    augmentor = (
+        EEGAugment()
+        .with_ft_surrogate(p=0.5)
+        # .with_time_reverse(p=0.5)
+        # .with_sign_flip(p=0.5)
+        .with_channel_dropout(p=0.5, drop_prob=0.1)
+        # .with_channel_shuffle(p=0.3)
+        .build()
+    )
 
     for batch_idx, (batch_X, batch_y) in enumerate(loader):
         batch_X, batch_y = batch_X.to(device), batch_y.to(device)
@@ -370,3 +455,14 @@ def load_model_metadata(run_dir: str) -> dict:
     meta_path = os.path.join(run_dir, "model_metadata.json")
     with open(meta_path) as f:
         return json.load(f)
+
+def unique_sorted_string(s):
+    s = s.upper() 
+    
+    sorted_str = "".join(sorted(s))
+    
+    allowed = set("AFC")
+    if not set(sorted_str).issubset(allowed):
+        raise argparse.ArgumentTypeError(f"Characters must only be from {allowed}")
+        
+    return sorted_str

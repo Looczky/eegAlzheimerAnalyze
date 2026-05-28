@@ -20,6 +20,7 @@ from mne_bids import BIDSPath, read_raw_bids
 from pathlib import Path
 import shutil
 from sklearn.model_selection import train_test_split, StratifiedGroupKFold
+from utils import unique_sorted_string
 
 warnings.filterwarnings("ignore", category=RuntimeWarning, module="mne_bids")
 warnings.filterwarnings("ignore", category=RuntimeWarning, message="The data contains 'boundary' events")
@@ -29,56 +30,6 @@ PROJECT_ROOT = Path(__file__).parent.parent
 # Label mapping: A (Alzheimer's) = 0, F (Frontotemporal Dementia) = 1, C (Healthy Control) = 2
 GROUP_TO_LABEL = {"A": 0, "F": 1, "C": 2}
 LABEL_NAMES = {0: "Alzheimer's (A)", 1: "FTD (F)", 2: "Healthy (C)"}
-
-
-class EEGAugment:
-    def __init__(self):
-        pass
-
-    def gaussian_noise(self, x, std=0.02):
-        noise = np.random.normal(0, std, size=x.shape)
-        return x + noise
-
-    def time_shift(self, x, shift_max=25):
-        shift = np.random.randint(-shift_max, shift_max)
-        return np.roll(x, shift, axis=0)
-
-    def channel_dropout(self, x, drop_prob=0.1):
-        x = x.copy()
-        n_channels = x.shape[-1]
-
-        mask = np.random.rand(n_channels) < drop_prob
-        x[:, mask] = 0
-
-        return x
-
-    def spectral_augment(self, x, scale_std=0.05):
-        Xf = np.fft.rfft(x, axis=0)
-
-        scale = np.random.normal(1.0, scale_std, size=Xf.shape)
-        Xf *= scale
-
-        return np.fft.irfft(Xf, n=x.shape[0], axis=0)
-
-    def __call__(self, x):
-
-        if np.random.rand() < 0.5:
-            x = self.gaussian_noise(x)
-
-        if np.random.rand() < 0.5:
-            x = self.time_shift(x)
-
-        if np.random.rand() < 0.3:
-            x = self.channel_dropout(x)
-
-        if np.random.rand() < 0.3:
-            x = self.spectral_augment(x)
-
-        return x.astype(np.float32)
-
-
-# Instantiate the augmentor once globally for training data augmentation
-augmentor = EEGAugment()
 
 
 # ── Per-subject processing ────────────────────────────────────────────────
@@ -187,14 +138,6 @@ def build_split_memmap(split_name, subjects, subject_stats, prep_dir, fold_dir):
         y_master[current_idx:current_idx + epochs_count] = y_data
         current_idx += epochs_count
 
-        # if is_train:
-        #     x_aug = np.zeros_like(x_data)
-        #     for i in range(len(x_data)):
-        #         x_aug[i] = augmentor(x_data[i])
-        #     X_master[current_idx:current_idx + epochs_count] = x_aug
-        #     y_master[current_idx:current_idx + epochs_count] = y_data
-        #     current_idx += epochs_count
-
     np.save(y_final_path, y_master)
     X_master.flush()  # Secure save to disk
 
@@ -208,6 +151,7 @@ def build_split_memmap(split_name, subjects, subject_stats, prep_dir, fold_dir):
 
 # ── Pipeline Functions ────────────────────────────────────────────────────
 
+
 def parse_arguments():
     """Parse command line arguments."""
     parser = argparse.ArgumentParser(description="Preprocess EEG data for model training.")
@@ -215,49 +159,58 @@ def parse_arguments():
                         help="Use derived (preprocessed) data from data/ds004504/derivatives/")
     parser.add_argument("--n-folds", type=int, default=5,
                         help="Number of folds for Stratified K-Fold")
+    parser.add_argument('--groups', type=unique_sorted_string, default="AFH")
     return parser.parse_args()
 
 
-def setup_directories(is_derived):
-    """Set up input and output directories based on the derived flag."""
+def setup_directories(is_derived, groups):
+    """Set up input and output directories based on the derived flag and selected groups."""
+    suffix = f"_{groups}"  # e.g., "_AF" or "_AFC"
+    
     if is_derived:
         bids_root = os.path.join(PROJECT_ROOT, "data", "ds004504", "derivatives")
-        prep_dir = os.path.join(PROJECT_ROOT, "preprocessed_data_derived")
-        print("Mode: DERIVED data (from derivatives/)")
+        prep_dir = os.path.join(PROJECT_ROOT, f"preprocessed_data_derived{suffix}")
+        print(f"Mode: DERIVED data | Target Groups: {groups}")
     else:
         bids_root = os.path.join(PROJECT_ROOT, "data", "ds004504")
-        prep_dir = os.path.join(PROJECT_ROOT, "preprocessed_data")
-        print("Mode: RAW data")
+        prep_dir = os.path.join(PROJECT_ROOT, f"preprocessed_data{suffix}")
+        print(f"Mode: RAW data | Target Groups: {groups}")
 
-    # participants.tsv is always in the root dataset directory
     meta_path = os.path.join(PROJECT_ROOT, "data", "ds004504", "participants.tsv")
     os.makedirs(prep_dir, exist_ok=True)
     
     return bids_root, prep_dir, meta_path
 
 
-def load_participant_metadata(meta_path):
-    """Load and filter participant metadata, returning subject lists and labels."""
+def load_participant_metadata(meta_path, groups):
+    """Load and filter participant metadata by selected groups, automatically 0-indexing them."""
     meta = pd.read_csv(meta_path, sep="\t")
-    meta["label"] = meta["Group"].map(GROUP_TO_LABEL)
+    meta = meta[meta["Group"].isin(list(groups))]
 
-    # Drop any subjects without a recognized group
+    # --- FIX: Dynamic 0-Indexed Mapping ---
+    # If groups="CF", 'C' becomes 0 and 'F' becomes 1 automatically
+    dynamic_mapping = {group_char: idx for idx, group_char in enumerate(groups)}
+    meta["label"] = meta["Group"].map(dynamic_mapping)
+    
+    # Update global names dynamically for logs
+    global LABEL_NAMES
+    LABEL_NAMES = {idx: f"Group {group_char}" for group_char, idx in dynamic_mapping.items()}
+    # --------------------------------------
+
     unknown = meta[meta["label"].isna()]
     if len(unknown) > 0:
-        print(f"WARNING: Dropping {len(unknown)} subjects with unknown Group: {unknown['participant_id'].tolist()}")
         meta = meta.dropna(subset=["label"])
     meta["label"] = meta["label"].astype(int)
 
-    print("\n--- Dataset Label Distribution ---")
-    for label_val, name in LABEL_NAMES.items():
+    print("\n--- Dataset Label Distribution (Automatically 0-Indexed) ---")
+    for group_char, label_val in dynamic_mapping.items():
         count = (meta["label"] == label_val).sum()
-        print(f"  {name}: {count} subjects")
+        print(f"  Class {label_val} ({group_char}): {count} subjects")
     print(f"  Total: {len(meta)} subjects")
     print("-" * 40)
 
-    # Prepare subjects and labels for K-Fold
     subjects = np.array(meta["participant_id"].tolist())
-    labels = np.array(meta["label"].astype(int).tolist())
+    labels = np.array(meta["label"].tolist())
     subject_to_label = dict(zip(subjects, labels))
     
     return subjects, subject_to_label
@@ -316,41 +269,16 @@ def split_train_val_test(train_val_idx, test_idx, epoch_groups, subject_to_label
     return train_subjects, val_subjects, test_subjects
 
 
-def normalize_fold_data(train_x_path, val_x_path, test_x_path, fold_dir):
-    """Compute global normalization statistics and apply to disk arrays."""
-    print("\n--- Computing global normalization statistics ---")
-    X_train_calc = np.load(train_x_path, mmap_mode='r')
-
-    mean = X_train_calc.mean(axis=(0, 1), keepdims=True)
-    std = X_train_calc.std(axis=(0, 1), keepdims=True) + 1e-8
-
-    np.save(os.path.join(fold_dir, "mean.npy"), mean)
-    np.save(os.path.join(fold_dir, "std.npy"), std)
-    del X_train_calc # Clear reference
-
-    print("Applying global normalization to disk arrays...")
-    for path in [train_x_path, val_x_path, test_x_path]:
-        if path and os.path.exists(path):
-            # Open in r+ mode to allow writing directly back to the SSD memmap
-            X_mmap = np.load(path, mmap_mode='r+')
-            X_mmap[:] = (X_mmap - mean) / std
-            X_mmap.flush() # Force save changes
-            del X_mmap # Close file pointer
-
-    # Double check the work
-    X_train_check = np.load(train_x_path, mmap_mode='r')
-    print(f"Post-norm Mean (should be ~0): {X_train_check.mean(axis=(0, 1)).mean()}")
-    print(f"Post-norm Std (should be ~1): {X_train_check.std(axis=(0, 1)).mean()}")
-    del X_train_check
-
-
 # ── Main ──────────────────────────────────────────────────────────────────
 
 def main():
     args = parse_arguments()
-    bids_root, prep_dir, meta_path = setup_directories(args.derived)
 
-    subjects, subject_to_label = load_participant_metadata(meta_path)
+    print(f'Preprocessing groups:', args.groups)
+
+    bids_root, prep_dir, meta_path = setup_directories(args.derived, args.groups)
+
+    subjects, subject_to_label = load_participant_metadata(meta_path, args.groups)
 
     # --- Preprocess ALL subjects once to get epoch counts ---
     tmp_dir = os.path.join(prep_dir, "tmp")
@@ -387,8 +315,6 @@ def main():
         test_x_path, test_y_path = build_split_memmap("test", test_subjects, subject_stats, prep_dir, fold_dir)
         print(f"\nFold {fold} data successfully saved to disk!")
 
-        # Normalization
-        normalize_fold_data(train_x_path, val_x_path, test_x_path, fold_dir)
         
     # Clean up tmp directory
     shutil.rmtree(tmp_dir, ignore_errors=True)

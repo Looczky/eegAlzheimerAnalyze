@@ -1,0 +1,4 @@
+Group: AC
+Model Architecture: AFT
+Test Accuracy: 0.7439 ± 0.0965
+Macro F1-Score: 0.7411 ± 0.0972

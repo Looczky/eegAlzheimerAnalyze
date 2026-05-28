@@ -9,8 +9,6 @@ Usage:
     python train.py --resume results/.../checkpoints/epoch_010.pt --epochs 10
 """
 
-
-from sympy.calculus import accumulationbounds
 import argparse
 import os
 
@@ -21,11 +19,13 @@ import torch.nn as nn
 from pathlib import Path
 from torch.utils.data import DataLoader
 from sklearn.metrics import f1_score
+from sklearn.manifold import TSNE  # <--- Added for latent space embedding visualization
+import matplotlib.pyplot as plt
 
 from models import get_model, list_models
 from models.base import EEGLazyDataset
 from utils import (
-    LABEL_NAMES, N_CLASSES, EarlyStopping, EarlyStoppingF1, create_run_dir,
+    LABEL_NAMES, N_CLASSES, EarlyStoppingF1, create_run_dir,
     evaluate, plot_accuracies, plot_confusion_matrix, plot_losses,
     save_classification_report, save_model_metadata, train_epoch,
 )
@@ -55,6 +55,45 @@ class FocalLoss(nn.Module):
             focal_loss = alpha_t * focal_loss
 
         return focal_loss.mean()
+
+
+def plot_latent_tsne(plots_dir: str, features: np.ndarray, labels: np.ndarray):
+    """Computes and plots t-SNE representations of the transformer's latent embeddings."""
+    print("Generating Latent Space t-SNE for the best model evaluation...")
+    
+    # Safeguard perplexity setting against small test batches
+    perplexity = min(30, max(5, len(features) // 4))
+    tsne = TSNE(n_components=2, random_state=42, perplexity=perplexity, max_iter=1000)
+    tsne_results = tsne.fit_transform(features)
+    
+    plt.figure(figsize=(8, 6))
+    
+    # Map classes dynamically using names provided from utils
+    unique_labels = np.unique(labels)
+    for label_val in unique_labels:
+        mask = (labels == label_val)
+        label_name = LABEL_NAMES.get(label_val, f"Class {label_val}")
+        plt.scatter(
+            tsne_results[mask, 0], 
+            tsne_results[mask, 1], 
+            label=label_name,
+            alpha=0.75, 
+            edgecolors='none', 
+            s=25
+        )
+    
+    plt.legend(loc='best')
+    plt.title("Transformer Latent Representation Space (Best Checkpoint)")
+    plt.xlabel("t-SNE Dimension 1")
+    plt.ylabel("t-SNE Dimension 2")
+    plt.grid(True, linestyle='--', alpha=0.3)
+    plt.tight_layout()
+    
+    output_path = os.path.join(plots_dir, "latent_tsne.png")
+    plt.savefig(output_path, dpi=150)
+    plt.close()
+    print(f"Latent t-SNE plot saved successfully to: {output_path}")
+
 
 def main():
     parser = argparse.ArgumentParser(description="Train EEG Transformer")
@@ -135,13 +174,11 @@ def main():
     n_params = sum(p.numel() for p in model.parameters())
     print(f"Model: {args.model_arch} ({n_params:,} params)")
 
-
     # manual_weights = torch.tensor([1.0, 1.8, 1.0], dtype=torch.float32).to(device)
     criterion = FocalLoss(alpha=class_weights, gamma=1.5, 
                           label_smoothing=args.label_smoothing).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
                                   weight_decay=args.weight_decay)
-
 
     # 7. Run directory
     results_root = os.path.join(PROJECT_ROOT, "results")
@@ -221,32 +258,22 @@ def main():
         t_loss, t_acc = train_epoch(model, train_loader, criterion,
                                     optimizer, device, scheduler=scheduler)
         
-        # --- CHANGE 1: Get predictions from Validation set ---
-        # We need predictions to calculate F1. 
-        # Your evaluate() function supports return_preds=True (used later in the script).
         v_loss, v_acc, val_y_true, val_y_pred = evaluate(model, val_loader, criterion, device, return_preds=True)
-        
-        # Test set evaluation (predictions not strictly needed here for ES, but good for logging)
         _, te_acc, _, _ = evaluate(model, test_loader, criterion, device, return_preds=True)
 
-        # --- CHANGE 2: Calculate Macro F1 Score ---
         val_f1 = f1_score(val_y_true, val_y_pred, average='macro')
 
         epochs_range.append(epoch)
-
         train_losses.append(t_loss)
         val_losses.append(v_loss)
         val_accs.append(v_acc)
         test_accs.append(te_acc)
 
-        # --- CHANGE 3: Update Print Statement to show F1 ---
         print(f"Epoch {epoch:03d}/{end_epoch:03d} | "
               f"Train {t_loss:.4f} / {t_acc*100:.1f}% | "
               f"Val {v_loss:.4f} / {v_acc*100:.1f}% (F1: {val_f1:.4f}) | "
               f"Test {te_acc*100:.1f}%")
 
-
-        # Track best (Keep existing logic for backup, or remove if you only want F1 based)
         if v_acc > best_val_acc:
             best_val_acc, best_epoch = v_acc, epoch
             if early_stopping is None:
@@ -259,7 +286,6 @@ def main():
                 }, best_model_path)
                 print(f"  -> Best val acc: {v_acc*100:.2f}%")
 
-        # --- CHANGE 4: Pass val_f1 instead of v_loss to EarlyStopping ---
         if early_stopping is not None:
             early_stopping(val_f1, model, optimizer, epoch, t_loss, scheduler)
             if early_stopping.early_stop:
@@ -291,10 +317,37 @@ def main():
     else:
         model.load_state_dict(best_ckpt)
 
+    # ---- HOOK SETUP TO TRAFFIC LATENT EMBEDDINGS ----
+    captured_embeddings = []
+    def forward_hook_fn(module, input, output):
+        feat = input[0].detach().cpu()
+        if feat.dim() > 2:
+            feat = feat.view(feat.size(0), -1)
+        captured_embeddings.append(feat.numpy())
+
+    # Find linear classification target layer
+    linear_layers = [m for m in model.modules() if isinstance(m, nn.Linear)]
+    hook_handle = None
+    if linear_layers:
+        hook_handle = linear_layers[-1].register_forward_hook(forward_hook_fn)
+    else:
+        print("Warning: Could not automatically locate an nn.Linear layer. t-SNE extraction skipped.")
+
+    # Run actual validation evaluation loop tracking hook updates
     test_loss, test_acc, y_true, y_pred = evaluate(
         model, test_loader, criterion, device, return_preds=True)
     print(f"Test Loss: {test_loss:.4f} | Acc: {test_acc*100:.2f}%")
 
+    # Clean unregister of processing hook handles
+    if hook_handle is not None:
+        hook_handle.remove()
+
+    # Generate and save t-SNE visualization mapping feature points
+    if captured_embeddings:
+        all_features = np.concatenate(captured_embeddings, axis=0)
+        plot_latent_tsne(plots_dir, all_features, np.array(y_true))
+
+    # 14. Extra Visualizations and Logging Reports
     plot_confusion_matrix(y_true, y_pred,
                           os.path.join(plots_dir, "confusion_matrix.png"),
                           title=f"{args.model_arch} (best epoch {best_epoch})")
@@ -304,7 +357,7 @@ def main():
         os.path.join(run_dir, "classification_report.txt"))
     print(f"\n{report}")
 
-    # 14. Model metadata
+    # 15. Model metadata
     save_model_metadata(
         run_dir, model_arch=args.model_arch,
         n_channels=n_channels, sequence_length=seq_len,
