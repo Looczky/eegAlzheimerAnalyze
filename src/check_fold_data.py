@@ -1,15 +1,18 @@
 """
-plot_fold_distributions.py
+check_fold_data.py
 
 Loads label data from all CV folds and plots the class (group) distribution
-for train / val / test splits on a single figure.
+for the train / test splits on a single figure (jasny motyw, bez walidacji).
+
+Dane czytane są z katalogów preprocessed_data_derived_<GRUPY>, gdzie GRUPY to
+jedna z kombinacji: AC, ACF, AF, CF. Wykresy trafiają do analyze-data/.
 
 Usage:
-    python plot_fold_distributions.py                        # auto-detects folds
-    python plot_fold_distributions.py --n-folds 5
-    python plot_fold_distributions.py --derived              # use preprocessed_data_derived/
-    python plot_fold_distributions.py --output my_plot.png
-    python plot_fold_distributions.py --counts              # show raw counts instead of %
+    python check_fold_data.py                       # wszystkie dostępne grupy
+    python check_fold_data.py --groups AC CF        # wybrane kombinacje
+    python check_fold_data.py --groups AF --output my_plot.png
+    python check_fold_data.py --n-folds 5
+    python check_fold_data.py --counts              # liczby zamiast procentów
 """
 
 import argparse
@@ -23,13 +26,32 @@ import numpy as np
 # ── Mirrors the constants used in train.py ─────────────────────────────────────
 PROJECT_ROOT = Path(__file__).parent.parent
 
-LABEL_NAMES = {0: "HC", 1: "FTD", 2: "AD"}   # edit to match your utils.py
-N_CLASSES   = len(LABEL_NAMES)
+# Mapowanie kodów grup na czytelne nazwy (spójne z train_2.py / preprocess.py)
+GROUP_NAMES = {"A": "Alzheimer", "C": "Zdrowi", "F": "FTD"}
+
+# Dozwolone kombinacje grup — katalogi preprocessed_data_derived_XXX
+AVAILABLE_GROUPS = ["AC", "ACF", "AF", "CF"]
+
+
+def build_label_names(groups: str) -> dict:
+    """Etykieta całkowita → nazwa, alfabetycznie (spójnie z preprocessingiem).
+
+    Dla 'AC' zwraca {0: 'Alzheimer', 1: 'Zdrowi'}, dla 'CF' {0: 'Zdrowi', 1: 'FTD'} itd.
+    """
+    return {idx: GROUP_NAMES.get(ch, ch) for idx, ch in enumerate(sorted(set(groups)))}
+
 
 SPLIT_STYLES = {
     "train": {"color": "#4C8DFF", "hatch": ""},
     "val":   {"color": "#FF7043", "hatch": "//"},
     "test":  {"color": "#26C485", "hatch": "xx"},
+}
+
+# Polskie etykiety zbiorów (legenda)
+SPLIT_LABELS = {
+    "train": "Treningowy",
+    "val":   "Walidacyjny",
+    "test":  "Testowy",
 }
 
 
@@ -44,7 +66,7 @@ def find_n_folds(data_root: Path) -> int:
     return len(valid)
 
 
-def load_fold_distributions(data_root: Path, n_folds: int) -> list[dict]:
+def load_fold_distributions(data_root: Path, n_folds: int, n_classes: int) -> list[dict]:
     """
     Returns a list of dicts, one per fold:
         {
@@ -59,7 +81,7 @@ def load_fold_distributions(data_root: Path, n_folds: int) -> list[dict]:
         fold_path = data_root / f"fold_{fold_idx}"
         record = {"fold": fold_idx}
 
-        for split in ("train", "val", "test"):
+        for split in ("train", "test"):
             y_path = fold_path / f"{split}_y.npy"
             if not y_path.exists():
                 print(f"  [warn] Missing {y_path} — skipping split '{split}' for fold {fold_idx}")
@@ -68,7 +90,7 @@ def load_fold_distributions(data_root: Path, n_folds: int) -> list[dict]:
 
             labels = np.load(y_path)
             counts = np.array(
-                [np.sum(labels == cls) for cls in range(N_CLASSES)],
+                [np.sum(labels == cls) for cls in range(n_classes)],
                 dtype=float
             )
             record[split] = counts
@@ -79,10 +101,12 @@ def load_fold_distributions(data_root: Path, n_folds: int) -> list[dict]:
 
 # ── Plotting ───────────────────────────────────────────────────────────────────
 
-def plot_distributions(records: list[dict], use_percent: bool, output_path: str):
+def plot_distributions(records: list[dict], label_names: dict, use_percent: bool,
+                       output_path: str, title_suffix: str = ""):
     n_folds   = len(records)
-    n_classes = N_CLASSES
-    splits    = [s for s in ("train", "val", "test") if records[0].get(s) is not None]
+    n_classes = len(label_names)
+    # Pomijamy zbiór walidacyjny — pokazujemy tylko train / test
+    splits    = [s for s in ("train", "test") if records[0].get(s) is not None]
 
     # ── Layout: one column per fold ─────────────────────────────────────────
     fig, axes = plt.subplots(
@@ -93,13 +117,13 @@ def plot_distributions(records: list[dict], use_percent: bool, output_path: str)
     if n_folds == 1:
         axes = [axes]
 
-    fig.patch.set_facecolor("#0F1117")
+    fig.patch.set_facecolor("white")
     fig.suptitle(
-        "Class Distribution Across CV Folds",
-        fontsize=15, fontweight="bold", color="white", y=1.02
+        f"Rozkład klas w foldach walidacji krzyżowej{title_suffix}",
+        fontsize=15, fontweight="bold", color="black", y=1.02
     )
 
-    class_names = [LABEL_NAMES.get(c, f"Class {c}") for c in range(n_classes)]
+    class_names = [label_names.get(c, f"Class {c}") for c in range(n_classes)]
 
     bar_width  = 0.22
     x_base     = np.arange(n_classes)
@@ -108,19 +132,19 @@ def plot_distributions(records: list[dict], use_percent: bool, output_path: str)
     offsets    = np.linspace(-(n_splits - 1) / 2, (n_splits - 1) / 2, n_splits) * bar_width
 
     for ax, record in zip(axes, records):
-        ax.set_facecolor("#1A1D27")
-        ax.tick_params(colors="white")
+        ax.set_facecolor("white")
+        ax.tick_params(colors="black")
         for spine in ax.spines.values():
-            spine.set_edgecolor("#3A3D4A")
+            spine.set_edgecolor("#CCCCCC")
 
-        ax.set_title(f"Fold {record['fold']}", color="white", fontsize=11, fontweight="bold")
+        ax.set_title(f"Fold {record['fold']}", color="black", fontsize=11, fontweight="bold")
         ax.set_xticks(x_base)
-        ax.set_xticklabels(class_names, color="white", fontsize=9)
-        ax.yaxis.set_tick_params(labelcolor="white")
-        ax.grid(axis="y", color="#3A3D4A", linestyle="--", linewidth=0.6, alpha=0.6)
+        ax.set_xticklabels(class_names, color="black", fontsize=9)
+        ax.yaxis.set_tick_params(labelcolor="black")
+        ax.grid(axis="y", color="#CCCCCC", linestyle="--", linewidth=0.6, alpha=0.6)
         ax.set_axisbelow(True)
 
-        for split_i, (split_name, offset) in enumerate(zip(splits, offsets)):
+        for split_name, offset in zip(splits, offsets):
             counts = record[split_name]
             if counts is None:
                 continue
@@ -134,10 +158,10 @@ def plot_distributions(records: list[dict], use_percent: bool, output_path: str)
                 width=bar_width,
                 color=style["color"],
                 hatch=style["hatch"],
-                edgecolor="white",
+                edgecolor="#444444",
                 linewidth=0.5,
                 alpha=0.88,
-                label=split_name.capitalize(),
+                label=SPLIT_LABELS.get(split_name, split_name.capitalize()),
                 zorder=3,
             )
 
@@ -149,12 +173,12 @@ def plot_distributions(records: list[dict], use_percent: bool, output_path: str)
                     bar.get_height() + (0.5 if use_percent else max(counts) * 0.01),
                     label_txt,
                     ha="center", va="bottom",
-                    fontsize=6.5, color="white", fontweight="bold",
+                    fontsize=6.5, color="black", fontweight="bold",
                 )
 
     # ── Shared Y axis label ──────────────────────────────────────────────────
-    y_label = "Percentage of Split (%)" if use_percent else "Sample Count"
-    axes[0].set_ylabel(y_label, color="white", fontsize=10)
+    y_label = "Udział w zbiorze (%)" if use_percent else "Liczba próbek"
+    axes[0].set_ylabel(y_label, color="black", fontsize=10)
     if use_percent:
         axes[0].yaxis.set_major_formatter(mticker.FormatStrFormatter("%.0f%%"))
 
@@ -168,7 +192,7 @@ def plot_distributions(records: list[dict], use_percent: bool, output_path: str)
     axes[-1].legend(
         seen.values(), seen.keys(),
         loc="upper right", fontsize=8,
-        facecolor="#1A1D27", edgecolor="#3A3D4A", labelcolor="white",
+        facecolor="white", edgecolor="#CCCCCC", labelcolor="black",
     )
 
     plt.tight_layout()
@@ -181,53 +205,77 @@ def plot_distributions(records: list[dict], use_percent: bool, output_path: str)
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Plot EEG fold class distributions")
+    parser.add_argument("--groups", nargs="+", choices=AVAILABLE_GROUPS, default=None,
+                        help="Kombinacje grup do wygenerowania (domyślnie: wszystkie dostępne)")
     parser.add_argument("--n-folds", type=int, default=None,
                         help="Number of folds (auto-detected if omitted)")
-    parser.add_argument("--derived", action="store_true",
-                        help="Use preprocessed_data_derived/ instead of preprocessed_data/")
-    parser.add_argument("--output", type=str, default="fold_distributions.png",
-                        help="Output path for the plot (default: fold_distributions.png)")
+    parser.add_argument("--output", type=str, default=None,
+                        help="Ścieżka wyjściowa (tylko gdy podano jedną grupę; "
+                             "domyślnie analyze-data/fold_distributions_<GRUPY>.png)")
     parser.add_argument("--counts", action="store_true",
                         help="Show raw sample counts instead of percentages")
     return parser.parse_args()
 
 
-def main():
-    args = parse_args()
-
-    data_source = "preprocessed_data_derived" if args.derived else "preprocessed_data"
-    data_root   = PROJECT_ROOT / data_source
-
+def generate_for_groups(groups: str, args, out_dir: Path):
+    data_root = PROJECT_ROOT / f"preprocessed_data_derived_{groups}"
     if not data_root.exists():
-        raise FileNotFoundError(
-            f"Data directory not found: {data_root}\n"
-            f"Make sure you run this script from the project root, or adjust PROJECT_ROOT."
-        )
+        print(f"[skip] Brak katalogu: {data_root}")
+        return
 
-    n_folds = args.n_folds or find_n_folds(data_root)
-    print(f"Data source : {data_source}")
+    label_names = build_label_names(groups)
+    n_classes   = len(label_names)
+    n_folds     = args.n_folds or find_n_folds(data_root)
+
+    print(f"\n=== Grupy: {groups} ===")
+    print(f"Data source : {data_root.name}")
     print(f"Folds found : {n_folds}")
-    print(f"Classes     : {LABEL_NAMES}")
+    print(f"Classes     : {label_names}")
 
-    records = load_fold_distributions(data_root, n_folds)
+    records = load_fold_distributions(data_root, n_folds, n_classes)
 
     # Print a quick text summary
     print("\n── Distribution Summary ──────────────────────────────────")
     for rec in records:
         print(f"\n  Fold {rec['fold']}:")
-        for split in ("train", "val", "test"):
+        for split in ("train", "test"):
             counts = rec.get(split)
             if counts is None:
                 continue
             total  = counts.sum()
             pcts   = counts / total * 100
             detail = "  ".join(
-                f"{LABEL_NAMES.get(i, i)}: {int(c)} ({p:.1f}%)"
+                f"{label_names.get(i, i)}: {int(c)} ({p:.1f}%)"
                 for i, (c, p) in enumerate(zip(counts, pcts))
             )
             print(f"    {split:5s} (n={int(total):4d}):  {detail}")
 
-    plot_distributions(records, use_percent=not args.counts, output_path=args.output)
+    if args.output is not None:
+        output_path = Path(args.output)
+    else:
+        output_path = out_dir / f"fold_distributions_{groups}.png"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    plot_distributions(
+        records, label_names,
+        use_percent=not args.counts,
+        output_path=str(output_path),
+        title_suffix=f" — {groups}",
+    )
+
+
+def main():
+    args = parse_args()
+
+    groups_list = args.groups or AVAILABLE_GROUPS
+    if args.output is not None and len(groups_list) > 1:
+        raise SystemExit("--output można podać tylko dla pojedynczej grupy (--groups XXX).")
+
+    out_dir = PROJECT_ROOT / "analyze-data"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    for groups in groups_list:
+        generate_for_groups(groups, args, out_dir)
 
 
 if __name__ == "__main__":

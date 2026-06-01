@@ -11,6 +11,13 @@ DATA_PATH = Path('data/ds004504/derivatives')
 METADATA_PATH = Path('data/ds004504/participants.tsv')
 RESULTS_DIR = Path('analyze-data/')
 
+# Spójna kolorystyka grup używana we wszystkich wykresach
+GROUP_COLORS = {
+    'Alzheimer': '#D62728',
+    'Zdrowi': '#2CA02C',
+    'FTD': '#1F77B4',
+}
+
 
 def generate_MMSE_histogram(df_metadata, save_path: str = None) -> None:
     plt.figure(figsize=(8, 5))
@@ -30,7 +37,7 @@ def generate_mmse_by_group(df_metadata, save_path: str = None) -> None:
     plt.figure(figsize=(8, 5))
     data = df_metadata.rename(columns={'Group':'Grupa'})
     data['Grupa'] = data['Grupa'].map({'A': 'Alzheimer', 'F': 'FTD', 'C': 'Zdrowi'})
-    sns.histplot(data=data, x='MMSE', bins=20, hue='Grupa')
+    sns.histplot(data=data, x='MMSE', bins=20, hue='Grupa', palette=GROUP_COLORS)
 
     plt.xlabel("Wynik testu MMSE")
     plt.ylabel("Ilość")
@@ -77,34 +84,38 @@ def generate_psd_by_group(save_dir):
         avg_psd = np.mean(np.array(spectrum_array_all), axis=0)
         group_psd[group] = avg_psd
 
-    plt.figure(figsize=(8, 3))
+    plt.figure(figsize=(8, 4))
     for group, avg_psd in group_psd.items():
         mean_psd = np.mean(avg_psd, axis=0)
-        plt.plot(freqs[10:50], mean_psd[10:50], '-o', label=group)
+        plt.plot(freqs[10:50], mean_psd[10:50], '-', linewidth=2,
+                 color=GROUP_COLORS.get(group), label=group)
     plt.xlabel('Częstotliwość (Hz)')
     plt.ylabel('Gęstość mocy widmowej ($\\frac{\\mu V^2}{Hz}$)')
     plt.title("Średnia gęstość mocy widmowej między poszczególnymi grupami")
     plt.ylim(0,40)
-    plt.grid()
+    plt.grid(alpha=0.3)
     plt.legend()
+    plt.tight_layout()
     if save_dir:
-        plt.savefig(save_dir / 'group_psd.svg', format='svg')
+        plt.savefig(save_dir / 'group_psd.svg', format='svg', bbox_inches='tight')
     else:
         plt.show()
     plt.close()
 
-    plt.figure(figsize=(8, 3))
+    plt.figure(figsize=(8, 4))
     for group, avg_psd in group_psd.items():
         mean_psd = np.mean(avg_psd, axis=0)
-        plt.plot(freqs, mean_psd, '-o', label=group)
+        plt.plot(freqs, mean_psd, '-', linewidth=2,
+                 color=GROUP_COLORS.get(group), label=group)
     plt.xlabel('Częstotliwość (Hz)')
     plt.ylabel('Gęstość mocy widmowej ($\\frac{\\mu V^2}{Hz}$)')
     plt.title("Średnia gęstość mocy widmowej między poszczególnymi grupami")
     plt.ylim(0,40)
-    plt.grid()
+    plt.grid(alpha=0.3)
     plt.legend()
+    plt.tight_layout()
     if save_dir:
-        plt.savefig(save_dir / 'group_psd_all.svg', format='svg')
+        plt.savefig(save_dir / 'group_psd_all.svg', format='svg', bbox_inches='tight')
     else:
         plt.show()
     plt.close()
@@ -202,10 +213,12 @@ def create_TAR_boxplot_per_group(save_dir):
     sns.set_theme(style="whitegrid")
 
     sns.boxplot(
-        x='Grupa', 
-        y='TAR', 
-        data=df_tar, 
-        palette='Set2', 
+        x='Grupa',
+        y='TAR',
+        data=df_tar,
+        hue='Grupa',
+        palette=GROUP_COLORS,
+        legend=False,
         showfliers=False,
         boxprops={'alpha': 0.6}
     )
