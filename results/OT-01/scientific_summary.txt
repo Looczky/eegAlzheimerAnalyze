@@ -1,0 +1,25 @@
+Group: CF    Model: OT
+Label mapping: {'Zdrowi': 0, 'FTD': 1}
+
+[Epoch-level]
+  acc                   0.7164 ± 0.0742
+  f1_macro              0.6991 ± 0.0815
+  f1_weighted           0.7077 ± 0.0829
+  precision             0.7273 ± 0.0518
+  recall                0.7108 ± 0.0708
+  balanced_acc          0.7108 ± 0.0708
+  kappa                 0.4187 ± 0.1395
+  mcc                   0.4369 ± 0.1230
+  auc                   0.7375 ± 0.1276
+
+[Subject-level]
+  acc                   0.7964 ± 0.1203
+  f1_macro              0.7800 ± 0.1280
+  f1_weighted           0.7828 ± 0.1306
+  precision             0.8522 ± 0.0923
+  recall                0.7900 ± 0.1133
+  balanced_acc          0.7900 ± 0.1133
+  kappa                 0.5875 ± 0.2303
+  mcc                   0.6360 ± 0.2026
+  auc                   0.7967 ± 0.1507
+

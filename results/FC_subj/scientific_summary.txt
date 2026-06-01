@@ -1,0 +1,10 @@
+Group: CF
+Model Architecture: TA
+
+[Epoch-level]
+  Acc: 0.7084 ± 0.0722
+  F1:  0.6865 ± 0.0783
+
+[Subject-level]
+  Acc: 0.7509 ± 0.0949
+  F1:  0.7390 ± 0.0979

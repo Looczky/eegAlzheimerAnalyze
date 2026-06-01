@@ -186,9 +186,9 @@ class EEGAugment:
         self._pipeline.append('channel_dropout')
         return self
 
-    def with_time_shift(self, p=0.5, max_shift=100):
-        self._p['time_shift']       = p
-        self._cfg['max_shift']      = max_shift
+    def with_time_shift(self, p=0.5, max_shift_pct=0.1):  # 10% długości okna
+        self._p['time_shift']          = p
+        self._cfg['max_shift_pct']     = max_shift_pct
         self._pipeline.append('time_shift')
         return self
 
@@ -222,9 +222,9 @@ class EEGAugment:
     @torch.no_grad()
     def gaussian_noise(self, x):
         p     = self._p.get('gaussian_noise', 1.0)
-        std   = self._cfg.get('noise_std', 0.005)
         apply = (torch.rand(x.shape[0], 1, 1, device=x.device) < p)
-        noise = torch.randn_like(x) * std
+        channel_stds = x.std(dim=1, keepdim=True) 
+        noise = torch.randn_like(x) * self._cfg['noise_std'] * channel_stds
         return x + (noise * apply.float())
 
     @torch.no_grad()
@@ -238,15 +238,27 @@ class EEGAugment:
 
     @torch.no_grad()
     def time_shift(self, x):
-        p          = self._p.get('time_shift', 1.0)
-        max_shift  = self._cfg.get('max_shift', 100)
-        B, S, C    = x.shape
-        apply      = (torch.rand(B, device=x.device) < p)
-        shifts     = torch.randint(-max_shift, max_shift, (B,), device=x.device)
+        p             = self._p.get('time_shift', 1.0)
+        max_shift_pct = self._cfg.get('max_shift_pct', 0.1)
+        B, S, C       = x.shape
+        max_shift     = int(S * max_shift_pct)
+        apply         = (torch.rand(B, device=x.device) < p)
+        shifts        = torch.randint(-max_shift, max_shift + 1, (B,), device=x.device)
+
+        out = x.clone()
         for i in range(B):
-            if apply[i]:
-                x[i] = torch.roll(x[i], shifts=shifts[i].item(), dims=0)
-        return x
+            if not apply[i]:
+                continue
+            s = shifts[i].item()
+            if s == 0:
+                continue
+            if s > 0:                           # przesuń w prawo, zeruj początek
+                out[i, s:, :]  = x[i, :-s, :]
+                out[i, :s, :]  = 0.0
+            else:                               # przesuń w lewo, zeruj koniec
+                out[i, :s, :]  = x[i, -s:, :]
+                out[i, s:, :]  = 0.0
+        return out
 
     @torch.no_grad()
     def ft_surrogate(self, x):
@@ -292,26 +304,31 @@ class EEGAugment:
         return x
     
 
-def train_epoch(model, loader, criterion, optimizer, device, scheduler=None):
+def train_epoch(model, loader, criterion, optimizer, device, epoch = 1, warmup_epochs=5):
     """Run one training epoch. Returns (avg_loss, accuracy)."""
     model.train()
     total_loss = 0
     correct = 0
     total = 0
 
-    augmentor = (
-        EEGAugment()
-        .with_ft_surrogate(p=0.5)
-        # .with_time_reverse(p=0.5)
-        # .with_sign_flip(p=0.5)
-        .with_channel_dropout(p=0.5, drop_prob=0.1)
-        # .with_channel_shuffle(p=0.3)
-        .build()
-    )
+    augmentor = None
+    if epoch > warmup_epochs:
+        augmentor = (
+            EEGAugment()
+            .with_ft_surrogate(p=0.2)
+            # .with_time_reverse(p=0.2)
+            .with_sign_flip(p=0.2)
+            # .with_time_shift(p=0.2)
+            .with_channel_dropout(p=0.2, drop_prob=0.05)
+            .with_channel_shuffle(p=0.2)
+            .build()
+        )
 
     for batch_idx, (batch_X, batch_y) in enumerate(loader):
         batch_X, batch_y = batch_X.to(device), batch_y.to(device)
-        batch_X = augmentor(batch_X)
+
+        if augmentor is not None:
+            batch_X = augmentor(batch_X).to(device)
 
         optimizer.zero_grad()
         outputs = model(batch_X)
@@ -320,8 +337,6 @@ def train_epoch(model, loader, criterion, optimizer, device, scheduler=None):
         loss.backward()
 
         optimizer.step()
-        if scheduler is not None:
-            scheduler.step()
 
         total_loss += loss.item() * batch_X.size(0)
         _, predicted = outputs.max(1)
@@ -331,8 +346,8 @@ def train_epoch(model, loader, criterion, optimizer, device, scheduler=None):
     return total_loss / total, correct / total
 
 
-def evaluate(model, loader, criterion, device, return_preds=False):
-    """Evaluate the model. Returns (avg_loss, accuracy[, targets, preds])."""
+def evaluate(model, loader, criterion, device, return_preds=False, return_probs=False):
+    """Evaluate the model. Returns (avg_loss, accuracy[, targets, preds][, probs])."""
     model.eval()
     total_loss = 0
     correct = 0
@@ -340,6 +355,7 @@ def evaluate(model, loader, criterion, device, return_preds=False):
 
     all_targets = []
     all_preds = []
+    all_probs = []
 
     with torch.no_grad():
         for batch_X, batch_y in loader:
@@ -353,28 +369,37 @@ def evaluate(model, loader, criterion, device, return_preds=False):
             total += batch_y.size(0)
             correct += predicted.eq(batch_y).sum().item()
 
-            if return_preds:
+            if return_preds or return_probs:
                 all_targets.extend(batch_y.cpu().numpy())
+            if return_preds:
                 all_preds.extend(predicted.cpu().numpy())
+            if return_probs:
+                probs = torch.softmax(outputs, dim=1)
+                all_probs.extend(probs.cpu().numpy())
 
     avg_loss = total_loss / total
     acc = correct / total
 
+    if return_preds and return_probs:
+        return avg_loss, acc, all_targets, all_preds, all_probs
     if return_preds:
         return avg_loss, acc, all_targets, all_preds
+    if return_probs:
+        return avg_loss, acc, all_targets, all_probs
     return avg_loss, acc
 
 
 # ── Plotting helpers ──────────────────────────────────────────────────────
 
-def plot_losses(epochs_range, train_losses, val_losses, save_path):
-    """Save a training/validation loss curve."""
+def plot_losses(epochs_range, train_losses, save_path, val_losses=None):
+    """Save a training loss curve (optionally with validation)."""
     plt.figure(figsize=(10, 6))
     plt.plot(epochs_range, train_losses, label="Train Loss", linewidth=2)
-    plt.plot(epochs_range, val_losses, label="Val Loss", linewidth=2)
+    if val_losses is not None:
+        plt.plot(epochs_range, val_losses, label="Val Loss", linewidth=2)
     plt.xlabel("Epoch")
     plt.ylabel("Loss")
-    plt.title("Training and Validation Loss")
+    plt.title("Training Loss")
     plt.legend()
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
@@ -383,14 +408,14 @@ def plot_losses(epochs_range, train_losses, val_losses, save_path):
     print(f"  Saved loss plot → {save_path}")
 
 
-def plot_accuracies(epochs_range, val_accs, test_accs, save_path):
-    """Save a validation/test accuracy curve."""
+def plot_accuracies(epochs_range, train_accs, test_accs, save_path):
+    """Save a training/test accuracy curve."""
     plt.figure(figsize=(10, 6))
-    plt.plot(epochs_range, [a * 100 for a in val_accs], label="Val Accuracy", linewidth=2)
+    plt.plot(epochs_range, [a * 100 for a in train_accs], label="Train Accuracy", linewidth=2)
     plt.plot(epochs_range, [a * 100 for a in test_accs], label="Test Accuracy", linewidth=2)
     plt.xlabel("Epoch")
     plt.ylabel("Accuracy (%)")
-    plt.title("Validation and Test Accuracy")
+    plt.title("Training and Test Accuracy")
     plt.legend()
     plt.grid(True, alpha=0.3)
     plt.tight_layout()

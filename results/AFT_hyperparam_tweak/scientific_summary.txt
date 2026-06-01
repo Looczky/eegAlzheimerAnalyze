@@ -1,0 +1,25 @@
+Group: CF    Model: AFT
+Label mapping: {'Zdrowi': 0, 'FTD': 1}
+
+[Epoch-level]
+  acc                   0.7183 ± 0.0842
+  f1_macro              0.7025 ± 0.0956
+  f1_weighted           0.7123 ± 0.0905
+  precision             0.7185 ± 0.0781
+  recall                0.7124 ± 0.0919
+  balanced_acc          0.7124 ± 0.0919
+  kappa                 0.4190 ± 0.1775
+  mcc                   0.4302 ± 0.1704
+  auc                   0.7514 ± 0.1375
+
+[Subject-level]
+  acc                   0.7945 ± 0.1102
+  f1_macro              0.7724 ± 0.1330
+  f1_weighted           0.7797 ± 0.1238
+  precision             0.8392 ± 0.0875
+  recall                0.7850 ± 0.1239
+  balanced_acc          0.7850 ± 0.1239
+  kappa                 0.5709 ± 0.2412
+  mcc                   0.6135 ± 0.2081
+  auc                   0.8067 ± 0.1467
+

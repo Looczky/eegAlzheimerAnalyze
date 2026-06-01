@@ -1,0 +1,10 @@
+Group: AF
+Model Architecture: AFT
+
+[Epoch-level]
+  Acc: 0.5414 ± 0.0873
+  F1:  0.4273 ± 0.0474
+
+[Subject-level]
+  Acc: 0.5746 ± 0.0824
+  F1:  0.4629 ± 0.1007

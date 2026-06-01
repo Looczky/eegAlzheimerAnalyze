@@ -22,6 +22,15 @@ class PositionalEncoding(nn.Module):
 
     def forward(self, x: Tensor) -> Tensor:
         return x + self.pe[:, :x.size(1)]
+    
+class LearnablePositionalEncoding(nn.Module):
+    def __init__(self, d_model: int, max_len: int = 3000):
+        super().__init__()
+        self.pe = nn.Embedding(max_len, d_model)
+
+    def forward(self, x: Tensor) -> Tensor:
+        positions = torch.arange(x.size(1), device=x.device)
+        return x + self.pe(positions).unsqueeze(0)
 
 
 # ── 2. Patch Embedding (your frontend, repackaged) ─────────────────────────────
@@ -48,7 +57,7 @@ class PatchEmbedding(nn.Module):
             nn.Dropout1d(0.3),
         )
         self.cls_token = nn.Parameter(torch.randn(1, 1, d_model))
-        self.pos_encoder = PositionalEncoding(d_model)
+        self.pos_encoder = LearnablePositionalEncoding(d_model)
 
     def forward(self, x: Tensor) -> Tensor:
         # x: (batch, seq_len, n_channels)
@@ -167,7 +176,7 @@ class AFTransformer(nn.Module):
                  depth: int      = 2,
                  n_heads: int  = 2,
                  n_classes: int  = 2,
-                 drop_p: float   = 0.5,
+                 drop_p: float   = 0.3,
                  expansion: int  = 4):
         super().__init__()
         self.patch_embedding = PatchEmbedding(n_channels, d_model)
@@ -188,7 +197,7 @@ class AFTransformer(nn.Module):
 
 # ── Quick sanity check ─────────────────────────────────────────────────────────
 if __name__ == "__main__":
-    model = AFTransformer(n_channels=19, d_model=32, depth=2, n_heads=2, n_classes=2)
+    model = AFTransformer(n_channels=19, d_model=64, depth=2, n_heads=4, n_classes=2)
     dummy = torch.randn(8, 256, 19)   # (batch, seq_len, channels)
     out   = model(dummy)
     print("Output shape:", out.shape) # expect (8, 2)

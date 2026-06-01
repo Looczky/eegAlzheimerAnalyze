@@ -19,7 +19,7 @@ import pandas as pd
 from mne_bids import BIDSPath, read_raw_bids
 from pathlib import Path
 import shutil
-from sklearn.model_selection import train_test_split, StratifiedGroupKFold
+from sklearn.model_selection import StratifiedGroupKFold
 from utils import unique_sorted_string
 
 warnings.filterwarnings("ignore", category=RuntimeWarning, module="mne_bids")
@@ -57,7 +57,7 @@ def process_and_save_temp(subj, subject_to_label, bids_root, prep_dir, is_derive
         raw.notch_filter(50, verbose=False)
         raw.set_eeg_reference("average", verbose=False)
 
-    epochs = mne.make_fixed_length_epochs(raw, duration=4.0, overlap=0.0, preload=True, verbose=False)
+    epochs = mne.make_fixed_length_epochs(raw, duration=10.0, overlap=5.0, preload=True, verbose=False)
     if not is_derived:
             epochs.drop_bad(reject=dict(eeg=150e-6), verbose=False)
         
@@ -122,8 +122,8 @@ def build_split_memmap(split_name, subjects, subject_stats, prep_dir, fold_dir):
         x_final_path, mode='w+', dtype='float32',
         shape=(total_epochs, time_steps, n_channels)
     )
-
     y_master = np.zeros(total_epochs, dtype=np.int64)
+    subjects_master = np.empty(total_epochs, dtype=object)  # ← add this
 
     # Step 3: Stream temporary data chunks into the master container
     current_idx = 0
@@ -136,9 +136,11 @@ def build_split_memmap(split_name, subjects, subject_stats, prep_dir, fold_dir):
 
         X_master[current_idx:current_idx + epochs_count] = x_data
         y_master[current_idx:current_idx + epochs_count] = y_data
+        subjects_master[current_idx:current_idx + epochs_count] = subj
         current_idx += epochs_count
 
     np.save(y_final_path, y_master)
+    np.save(os.path.join(fold_dir, f"{split_name}_subjects.npy"), subjects_master)
     X_master.flush()  # Secure save to disk
 
     # Print per-class epoch counts for this split
@@ -189,7 +191,7 @@ def load_participant_metadata(meta_path, groups):
 
     # --- FIX: Dynamic 0-Indexed Mapping ---
     # If groups="CF", 'C' becomes 0 and 'F' becomes 1 automatically
-    dynamic_mapping = {group_char: idx for idx, group_char in enumerate(groups)}
+    dynamic_mapping = {group_char: idx for idx, group_char in enumerate(sorted(set(groups)))}
     meta["label"] = meta["Group"].map(dynamic_mapping)
     
     # Update global names dynamically for logs
@@ -244,29 +246,18 @@ def create_epoch_arrays(valid_subjects, subject_stats, subject_to_label):
     return np.array(epoch_groups), np.array(epoch_labels)
 
 
-def split_train_val_test(train_val_idx, test_idx, epoch_groups, subject_to_label):
-    """Split indices into train, validation, and test sets by subject."""
-    # Map back from epoch indices to unique subjects
-    train_val_subjects_fold = np.unique(epoch_groups[train_val_idx])
-    test_subjects = np.unique(epoch_groups[test_idx])
-    
-    train_val_labels_fold = np.array([subject_to_label[s] for s in train_val_subjects_fold])
-    test_labels = np.array([subject_to_label[s] for s in test_subjects])
+def split_train_test(train_val_idx, test_idx, epoch_groups, subject_to_label):
+    """Split indices into train and test sets by subject."""
+    train_subjects = np.unique(epoch_groups[train_val_idx])
+    test_subjects  = np.unique(epoch_groups[test_idx])
 
-    # Split train_val into train and val (80% train, 20% val of the remaining)
-    train_subjects, val_subjects, train_labels, val_labels = train_test_split(
-        train_val_subjects_fold, train_val_labels_fold, test_size=0.20, random_state=42, stratify=train_val_labels_fold
-    )
-
-    # Report split composition (subject-level labels)
-    for name, subjs, labs in [("Train", train_subjects, train_labels),
-                              ("Val", val_subjects, val_labels),
-                              ("Test", test_subjects, test_labels)]:
+    for name, subjs in [("Train", train_subjects), ("Test", test_subjects)]:
+        labs = np.array([subject_to_label[s] for s in subjs])
         unique, counts = np.unique(labs, return_counts=True)
         dist = {LABEL_NAMES.get(u, u): c for u, c in zip(unique, counts)}
         print(f"  {name}: {len(subjs)} subjects -> {dist}")
 
-    return train_subjects, val_subjects, test_subjects
+    return train_subjects, test_subjects
 
 
 # ── Main ──────────────────────────────────────────────────────────────────
@@ -304,14 +295,12 @@ def main():
         fold_dir = os.path.join(prep_dir, f"fold_{fold}")
         os.makedirs(fold_dir, exist_ok=True)
 
-        train_subjects, val_subjects, test_subjects = split_train_val_test(
+        train_subjects, test_subjects = split_train_test(
             train_val_idx, test_idx, epoch_groups, subject_to_label
         )
 
-
         # Build the disk files using the preprocessed data
         train_x_path, train_y_path = build_split_memmap("train", train_subjects, subject_stats, prep_dir, fold_dir)
-        val_x_path, val_y_path = build_split_memmap("val", val_subjects, subject_stats, prep_dir, fold_dir)
         test_x_path, test_y_path = build_split_memmap("test", test_subjects, subject_stats, prep_dir, fold_dir)
         print(f"\nFold {fold} data successfully saved to disk!")
 
