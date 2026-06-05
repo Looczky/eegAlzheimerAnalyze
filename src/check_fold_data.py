@@ -211,7 +211,7 @@ def parse_args():
                         help="Number of folds (auto-detected if omitted)")
     parser.add_argument("--output", type=str, default=None,
                         help="Ścieżka wyjściowa (tylko gdy podano jedną grupę; "
-                             "domyślnie analyze-data/fold_distributions_<GRUPY>.png)")
+                             "domyślnie analyze-data/fold_distributions_<GRUPY>.svg)")
     parser.add_argument("--counts", action="store_true",
                         help="Show raw sample counts instead of percentages")
     return parser.parse_args()
@@ -253,7 +253,7 @@ def generate_for_groups(groups: str, args, out_dir: Path):
     if args.output is not None:
         output_path = Path(args.output)
     else:
-        output_path = out_dir / f"fold_distributions_{groups}.png"
+        output_path = out_dir / f"fold_distributions_{groups}.svg"
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     plot_distributions(

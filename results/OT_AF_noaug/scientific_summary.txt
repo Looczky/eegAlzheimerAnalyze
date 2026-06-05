@@ -1,0 +1,25 @@
+Group: AF    Model: OT
+Label mapping: {'Alzheimer': 0, 'FTD': 1}
+
+[Epoch-level]
+  acc                   0.6129 ± 0.0748
+  f1_macro              0.5538 ± 0.0998
+  f1_weighted           0.5993 ± 0.0792
+  precision             0.5634 ± 0.1136
+  recall                0.5569 ± 0.0926
+  balanced_acc          0.5569 ± 0.0926
+  kappa                 0.1170 ± 0.1961
+  mcc                   0.1199 ± 0.2039
+  auc                   0.5756 ± 0.1760
+
+[Subject-level]
+  acc                   0.6258 ± 0.1048
+  f1_macro              0.5472 ± 0.1488
+  f1_weighted           0.5933 ± 0.1173
+  precision             0.5858 ± 0.1955
+  recall                0.5629 ± 0.1336
+  balanced_acc          0.5629 ± 0.1336
+  kappa                 0.1294 ± 0.2885
+  mcc                   0.1456 ± 0.3193
+  auc                   0.6041 ± 0.2608
+

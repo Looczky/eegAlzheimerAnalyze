@@ -1,0 +1,9 @@
+              precision    recall  f1-score   support
+
+   Alzheimer       0.63      0.62      0.62      1119
+      Zdrowi       0.80      0.59      0.68       893
+         FTD       0.37      0.53      0.44       571
+
+    accuracy                           0.59      2583
+   macro avg       0.60      0.58      0.58      2583
+weighted avg       0.63      0.59      0.60      2583

@@ -83,7 +83,7 @@ def chunk_spectra(xb, fs):
 def main():
     args = parse_args()
     fold_dir = PROJECT_ROOT / f"preprocessed_data_derived_{args.groups}" / f"fold_{args.fold}"
-    out_dir = PROJECT_ROOT / "results" / f"separability_{args.groups}"
+    out_dir = PROJECT_ROOT / "analyze-data" / f"separability_{args.groups}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # indeks etykiety → nazwa (pozycja alfabetyczna grupy, zgodnie z preprocess)
@@ -183,7 +183,7 @@ def main():
         plt.xlabel("TAR (theta/alfa)"); plt.ylabel("klasa (jitter)")
     plt.title("Cechy spektralne — 1 punkt = 1 badany")
     plt.legend(); plt.tight_layout()
-    plt.savefig(out_dir / "per_subject_features.png", dpi=130); plt.close()
+    plt.savefig(out_dir / "per_subject_features.svg", format="svg"); plt.close()
 
     # ── PLOT 2: t-SNE per badany, kolor = klasa ────────────────────────────
     if len(subjects) > 5:
@@ -197,7 +197,7 @@ def main():
                         s=60, edgecolor='k', linewidth=0.4)
         plt.title("t-SNE cech per BADANY (kolor = klasa)")
         plt.legend(); plt.tight_layout()
-        plt.savefig(out_dir / "tsne_subject_by_class.png", dpi=130); plt.close()
+        plt.savefig(out_dir / "tsne_subject_by_class.svg", format="svg"); plt.close()
 
     # ── PLOT 3: t-SNE epok, kolor = badany (pokazuje klastry osób) ──────────
     Ef = np.concatenate(tsne_feats); Es = np.concatenate(tsne_subj); Ec = np.concatenate(tsne_cls)
@@ -212,9 +212,9 @@ def main():
         for c in present:
             m = Ec == c
             ax[1].scatter(Ze[m, 0], Ze[m, 1], c=col(c), label=idx_to_name[c], s=6)
-        ax[1].set_title("ten sam t-SNE — kolor = klasa"); ax[1].legend()
+        ax[1].set_title("t-SNE epok — kolor = klasa"); ax[1].legend()
         plt.tight_layout()
-        plt.savefig(out_dir / "tsne_epoch_subject_vs_class.png", dpi=130); plt.close()
+        plt.savefig(out_dir / "tsne_epoch_subject_vs_class.svg", format="svg"); plt.close()
 
     # ── PLOT 4: PSD per klasa z rozrzutem międzyosobniczym ─────────────────
     fig, axes = plt.subplots(1, len(present), figsize=(5 * len(present), 4), squeeze=False)
@@ -228,7 +228,7 @@ def main():
         ax.legend()
     plt.suptitle("PSD per klasa (cienkie = badani, gruba = średnia)")
     plt.tight_layout()
-    plt.savefig(out_dir / "psd_per_class_spread.png", dpi=130); plt.close()
+    plt.savefig(out_dir / "psd_per_class_spread.svg", format="svg"); plt.close()
 
     print(f"\nWykresy zapisane → {out_dir}")
 

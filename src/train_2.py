@@ -53,6 +53,10 @@ def parse_args():
                         help="Unique identifier for this experimental run")
     parser.add_argument('--num-folds', type=int, default=5,
                         help="Total number of cross-validation folds")
+    parser.add_argument('--no-aug', action='store_true',
+                        help="Disable train-time data augmentation (clean baseline / ablation)")
+    parser.add_argument('--no-tta', action='store_true',
+                        help="Disable test-time augmentation (use only the clean forward pass)")
     return parser.parse_args()
 
 
@@ -321,21 +325,27 @@ def plot_fold_summary(run_dir: Path, all_fold_metrics: list, metric_keys: list):
                "summary_subject_metrics.png")
 
 
-def save_run_metadata(run_dir: Path, args, augmentor, all_fold_metrics: list, idx_to_name: dict):
+def save_run_metadata(run_dir: Path, args, augmentor, tta_augmentor, all_fold_metrics: list, idx_to_name: dict):
     metric_keys = list(all_fold_metrics[0].keys())
     cv_summary = {}
     for key in metric_keys:
         values = [m[key] for m in all_fold_metrics]
         cv_summary[key] = {"mean": float(np.mean(values)), "std": float(np.std(values))}
 
-    augmentation = {
-        name: {
-            "p": augmentor._p.get(name),
-            **{k: v for k, v in augmentor._cfg.items()
-               if k in {"noise_std", "drop_prob", "max_shift_pct"} and name in augmentor._pipeline}
+    def describe_aug(aug):
+        if aug is None:
+            return None
+        return {
+            name: {
+                "p": aug._p.get(name),
+                **{k: v for k, v in aug._cfg.items()
+                   if k in {"noise_std", "drop_prob", "max_shift_pct"} and name in aug._pipeline}
+            }
+            for name in aug._pipeline
         }
-        for name in augmentor._pipeline
-    }
+
+    augmentation     = describe_aug(augmentor)
+    tta_augmentation = describe_aug(tta_augmentor) if not args.no_tta else None
 
     metadata = {
         "run_id":      args.run_id,
@@ -359,11 +369,12 @@ def save_run_metadata(run_dir: Path, args, augmentor, all_fold_metrics: list, id
                 "swa_lr":    1e-4,
             },
             "tta": {
-                "enabled": True,
+                "enabled": not args.no_tta,
                 "views":   TTA_VIEWS,
             },
         },
-        "augmentation": augmentation,
+        "augmentation":     augmentation,
+        "tta_augmentation": tta_augmentation,
         "cv_results_per_fold": all_fold_metrics,
         "cv_summary": cv_summary,
     }
@@ -419,7 +430,11 @@ def main():
     idx_to_char, idx_to_name = build_label_map(args.groups)
 
     device    = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    augmentor = (
+
+    # Augmentor treningowy: pełny, agresywny zestaw. Wyłączany flagą --no-aug
+    # (czysty baseline do ablacji — sprawdza, czy augmentacja nie kasuje sygnału
+    # różnicującego AD/FTD, który siedzi m.in. w fazie i dynamice czasowej).
+    augmentor = None if args.no_aug else (
         EEGAugment()
         .with_ft_surrogate(p=0.55)
         .with_time_reverse(p=0.3)
@@ -428,6 +443,21 @@ def main():
         .with_gaussian_noise(p=0.25, std=0.02)
         .build()
     )
+
+    # Augmentor TTA: WYŁĄCZNIE transformacje zachowujące etykietę (mały szum +
+    # małe przesunięcie w czasie). Świadomie bez ft_surrogate i time_reverse —
+    # one zmieniają semantykę okna, więc przy uśrednianiu softmaxu dokładałyby
+    # szumu do predykcji zamiast go redukować (zwłaszcza na trudnych foldach).
+    tta_augmentor = (
+        EEGAugment()
+        .with_gaussian_noise(p=0.5, std=0.02)
+        .with_time_shift(p=0.5, max_shift_pct=0.1)
+        .build()
+    )
+    use_tta = not args.no_tta
+
+    print(f"Train augmentation: {'OFF' if augmentor is None else 'ON (full)'}"
+          f"  |  TTA: {'ON (mild)' if use_tta else 'OFF'}")
 
     all_fold_metrics: list = []    # one dict per fold, merged epoch + subj metrics
     global_cm      = None
@@ -487,7 +517,8 @@ def main():
 
             for x, y in train_loader:
                 x, y = x.to(device), y.to(device)
-                x    = augmentor(x)
+                if augmentor is not None:
+                    x = augmentor(x)
 
                 optimizer.zero_grad()
                 logits = model(x)
@@ -561,18 +592,21 @@ def main():
             for x, y in test_loader:
                 x, y = x.to(device), y.to(device)
 
-                # TTA: uśredniamy softmax z przebiegu czystego + augmentowanych.
-                # ft_surrogate zachowuje widmo (a więc TAR), więc augmentacja
-                # daje sensowne, spektralnie spójne widoki. Stabilizuje predykcje
-                # zwłaszcza na trudnych foldach.
-                capture_embeddings_now = True            # latenty tylko stąd
+                # Czysty przebieg zawsze liczony — i tylko z niego zbieramy latenty
+                # do t-SNE (liczba embeddingów musi zgadzać się z liczbą próbek).
+                capture_embeddings_now = True
                 prob_sum = torch.softmax(model(x), dim=1)
+                n_views  = 1
 
-                capture_embeddings_now = False
-                for _ in range(TTA_VIEWS):
-                    prob_sum = prob_sum + torch.softmax(model(augmentor(x)), dim=1)
+                # TTA: uśredniamy softmax z przebiegu czystego + łagodnych,
+                # zachowujących etykietę widoków (mały szum + przesunięcie).
+                if use_tta:
+                    capture_embeddings_now = False
+                    for _ in range(TTA_VIEWS):
+                        prob_sum = prob_sum + torch.softmax(model(tta_augmentor(x)), dim=1)
+                    n_views += TTA_VIEWS
 
-                probs = prob_sum / (TTA_VIEWS + 1)
+                probs = prob_sum / n_views
                 preds = probs.argmax(dim=1)
 
                 test_correct += (preds == y).sum().item()
@@ -705,7 +739,7 @@ def main():
     with open(run_dir / "scientific_summary.txt", "w") as f:
         f.writelines(results_lines)
 
-    save_run_metadata(run_dir, args, augmentor, all_fold_metrics, idx_to_name)
+    save_run_metadata(run_dir, args, augmentor, tta_augmentor, all_fold_metrics, idx_to_name)
 
     print(f"\nWszystkie wyniki zapisane do: {run_dir}")
 
