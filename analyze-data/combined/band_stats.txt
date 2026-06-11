@@ -1,0 +1,33 @@
+=== Statystyki względnej mocy pasm (zharmonizowane, eyes-closed) ===
+Kruskal-Wallis: różnica między 5 grupami. Mann-Whitney U: pary.
+
+[delta]  Kruskal-Wallis H=40.45, p=3.50e-08  *
+      ZDR_z1 vs ZDR_z2: med 0.623 vs 0.708 | p=1.87e-01
+      AD vs ZDR_z1: med 0.704 vs 0.623 | p=3.77e-02 *
+      FTD vs ZDR_z1: med 0.699 vs 0.623 | p=2.83e-02 *
+      PD vs ZDR_z2: med 0.352 vs 0.708 | p=9.70e-06 *
+
+[theta]  Kruskal-Wallis H=30.73, p=3.47e-06  *
+      ZDR_z1 vs ZDR_z2: med 0.101 vs 0.094 | p=7.68e-01
+      AD vs ZDR_z1: med 0.151 vs 0.101 | p=1.72e-02 *
+      FTD vs ZDR_z1: med 0.114 vs 0.101 | p=2.77e-01
+      PD vs ZDR_z2: med 0.181 vs 0.094 | p=1.38e-05 *
+
+[alpha]  Kruskal-Wallis H=32.60, p=1.45e-06  *
+      ZDR_z1 vs ZDR_z2: med 0.216 vs 0.100 | p=5.42e-02
+      AD vs ZDR_z1: med 0.059 vs 0.216 | p=1.20e-03 *
+      FTD vs ZDR_z1: med 0.092 vs 0.216 | p=3.82e-03 *
+      PD vs ZDR_z2: med 0.292 vs 0.100 | p=5.14e-04 *
+
+[beta]  Kruskal-Wallis H=20.71, p=3.62e-04  *
+      ZDR_z1 vs ZDR_z2: med 0.028 vs 0.035 | p=3.06e-01
+      AD vs ZDR_z1: med 0.015 vs 0.028 | p=3.77e-02 *
+      FTD vs ZDR_z1: med 0.024 vs 0.028 | p=3.76e-01
+      PD vs ZDR_z2: med 0.040 vs 0.035 | p=3.22e-01
+
+[gamma]  Kruskal-Wallis H=9.46, p=5.05e-02
+      ZDR_z1 vs ZDR_z2: med 0.009 vs 0.012 | p=1.07e-01
+      AD vs ZDR_z1: med 0.011 vs 0.009 | p=9.74e-01
+      FTD vs ZDR_z1: med 0.015 vs 0.009 | p=1.13e-01
+      PD vs ZDR_z2: med 0.014 vs 0.012 | p=2.00e-01
+

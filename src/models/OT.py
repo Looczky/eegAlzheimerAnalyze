@@ -177,7 +177,7 @@ class OT(nn.Module):
 # ── Sanity check ─────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     model = OT(n_channels=19, d_model=64, depth=2, n_heads=4, n_classes=2)
-    dummy = torch.randn(8, 2000, 19)   # (batch, seq_len, channels)
+    dummy = torch.randn(8, 5000, 19)   # (batch, seq_len, channels)
     out   = model(dummy)
     print("Output shape:", out.shape)  # oczekiwane (8, 2)
     total = sum(p.numel() for p in model.parameters() if p.requires_grad)

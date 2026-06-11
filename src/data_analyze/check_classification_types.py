@@ -118,6 +118,60 @@ def generate_psd_by_group(save_dir):
         plt.show()
     plt.close()
 
+    # --- Wersje w skali logarytmicznej (dodatkowe pliki *_log.svg) ---
+
+    # Odpowiednik group_psd_combined: dwa panele, oś Y w skali log
+    fig, (ax_all, ax_band) = plt.subplots(2, 1, figsize=(8.27, 6))
+
+    for group, avg_psd in group_psd.items():
+        mean_psd = np.mean(avg_psd, axis=0)
+        ax_band.plot(freqs[10:50], mean_psd[10:50], '-o', linewidth=1.2,
+                     markersize=6, color=GROUP_COLORS.get(group), label=group)
+    ax_band.set_xlabel('Częstotliwość (Hz)')
+    ax_band.set_ylabel('Gęstość mocy widmowej ($\\frac{\\mu V^2}{Hz}$)')
+    ax_band.set_title("Średnia gęstość mocy widmowej w pasmach alfa oraz theta (skala log)")
+    ax_band.set_yscale('log')
+    ax_band.grid(which='both', alpha=0.3)
+    ax_band.legend()
+
+    for group, avg_psd in group_psd.items():
+        mean_psd = np.mean(avg_psd, axis=0)
+        ax_all.plot(freqs, mean_psd, '-', linewidth=2,
+                    color=GROUP_COLORS.get(group), label=group)
+    ax_all.set_xlabel('Częstotliwość (Hz)')
+    ax_all.set_ylabel('Gęstość mocy widmowej ($\\frac{\\mu V^2}{Hz}$)')
+    ax_all.set_title("Średnia gęstość mocy widmowej między poszczególnymi grupami (skala log)")
+    ax_all.set_yscale('log')
+    ax_all.grid(which='both', alpha=0.3)
+    ax_all.legend()
+
+    plt.tight_layout()
+    if save_dir:
+        plt.savefig(save_dir / 'group_psd_combined_log.svg', format='svg', bbox_inches='tight')
+    else:
+        plt.show()
+    plt.close()
+
+    # Odpowiednik group_psd_all: pełne pasmo, oś Y w skali log
+    fig, ax_all = plt.subplots(figsize=(8.27, 5))
+    for group, avg_psd in group_psd.items():
+        mean_psd = np.mean(avg_psd, axis=0)
+        ax_all.plot(freqs, mean_psd, '-', linewidth=2,
+                    color=GROUP_COLORS.get(group), label=group)
+    ax_all.set_xlabel('Częstotliwość (Hz)')
+    ax_all.set_ylabel('Gęstość mocy widmowej ($\\frac{\\mu V^2}{Hz}$)')
+    ax_all.set_title("Średnia gęstość mocy widmowej między poszczególnymi grupami (skala log)")
+    ax_all.set_yscale('log')
+    ax_all.grid(which='both', alpha=0.3)
+    ax_all.legend()
+
+    plt.tight_layout()
+    if save_dir:
+        plt.savefig(save_dir / 'group_psd_all_log.svg', format='svg', bbox_inches='tight')
+    else:
+        plt.show()
+    plt.close()
+
     fig, axes = plt.subplots(3, 1, figsize=(8, 9), sharex=True, sharey=True)
 
     for ax, (group, avg_psd) in zip(axes, group_psd.items()):
@@ -151,7 +205,69 @@ def generate_psd_by_group(save_dir):
         plt.show()
 
     plt.close()
-        
+
+    ch_names = raw.info.ch_names
+
+    # --- Wersje w skali logarytmicznej (dodatkowe pliki *_log.svg) ---
+
+    # Wszystkie grupy razem (3 subplots), oś Y w skali log
+    fig, axes = plt.subplots(3, 1, figsize=(8, 9), sharex=True, sharey=True)
+
+    for ax, (group, avg_psd) in zip(axes, group_psd.items()):
+        for ch_idx in range(avg_psd.shape[0]):
+            ax.plot(
+                freqs[10:50],
+                avg_psd[ch_idx, 10:50],
+                '-o',
+                label=ch_names[ch_idx],
+                alpha=0.8
+            )
+
+        ax.set_title(f"Grupa: {group}")
+        ax.set_yscale('log')
+        ax.grid(which='both', alpha=0.4)
+        ax.legend(fontsize=8, ncol=2)
+
+    for ax in axes:
+        ax.set_ylabel('Gęstość mocy widmowej ($\\frac{\\mu V^2}{Hz}$)')
+    axes[2].set_xlabel('Częstotliwość (Hz)')
+
+    fig.suptitle("Średnia gęstość mocy widmowej (PSD) w wybranych kanałach między grupami (skala log)", fontsize=14)
+    plt.tight_layout()
+
+    if save_dir:
+        plt.savefig(save_dir / 'channel_psd_all_groups_log.svg', format='svg', bbox_inches='tight')
+    else:
+        plt.show()
+    plt.close()
+
+    # Osobny wykres log dla każdej grupy
+    for group, avg_psd in group_psd.items():
+        fig, ax = plt.subplots(figsize=(8, 5))
+
+        for ch_idx in range(avg_psd.shape[0]):
+            ax.plot(
+                freqs[10:50],
+                avg_psd[ch_idx, 10:50],
+                '-o',
+                label=ch_names[ch_idx],
+                alpha=0.8
+            )
+
+        ax.set_yscale('log')
+        ax.set_xlabel('Częstotliwość (Hz)')
+        ax.set_ylabel('Gęstość mocy widmowej ($\\frac{\\mu V^2}{Hz}$)')
+        ax.set_title(f"Średnia gęstość mocy widmowej w kanałach – grupa {group} (skala log)")
+        ax.grid(which='both', alpha=0.4)
+        ax.legend(fontsize=8, ncol=2)
+        plt.tight_layout()
+
+        if save_dir:
+            plt.savefig(save_dir / f'channel_psd_{group}_log.svg', format='svg', bbox_inches='tight')
+        else:
+            plt.show()
+        plt.close()
+
 
 def calculate_tar_per_subject(save_dir=None):
     group_ranges = {

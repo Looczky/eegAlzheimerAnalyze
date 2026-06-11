@@ -26,11 +26,11 @@ import numpy as np
 # ── Mirrors the constants used in train.py ─────────────────────────────────────
 PROJECT_ROOT = Path(__file__).parent.parent
 
-# Mapowanie kodów grup na czytelne nazwy (spójne z train_2.py / preprocess.py)
-GROUP_NAMES = {"A": "Alzheimer", "C": "Zdrowi", "F": "FTD"}
+# Mapowanie kodów grup na czytelne nazwy (spójne z train.py / preprocess.py)
+GROUP_NAMES = {"A": "Alzheimer", "C": "Zdrowi", "F": "FTD", "P": "Parkinson"}
 
-# Dozwolone kombinacje grup — katalogi preprocessed_data_derived_XXX
-AVAILABLE_GROUPS = ["AC", "ACF", "AF", "CF"]
+# Dozwolone kombinacje grup — katalogi preprocessed_data[_derived]_XXX
+AVAILABLE_GROUPS = ["AC", "ACF", "AF", "CF", "ACFP"]
 
 
 def build_label_names(groups: str) -> dict:
@@ -217,10 +217,24 @@ def parse_args():
     return parser.parse_args()
 
 
+def resolve_data_root(groups: str) -> Path | None:
+    """Znajduje katalog z foldami dla danej kombinacji grup.
+
+    Najpierw szuka wersji raw (`preprocessed_data_<GRUPY>`, używanej m.in. dla
+    ACFP, które łączy dwa badania), potem derived (`preprocessed_data_derived_<GRUPY>`).
+    """
+    for name in (f"preprocessed_data_{groups}", f"preprocessed_data_derived_{groups}"):
+        path = PROJECT_ROOT / name
+        if path.exists():
+            return path
+    return None
+
+
 def generate_for_groups(groups: str, args, out_dir: Path):
-    data_root = PROJECT_ROOT / f"preprocessed_data_derived_{groups}"
-    if not data_root.exists():
-        print(f"[skip] Brak katalogu: {data_root}")
+    groups = "".join(sorted(set(groups)))  # kolejność katalogu = alfabetyczna
+    data_root = resolve_data_root(groups)
+    if data_root is None:
+        print(f"[skip] Brak katalogu z foldami dla grup '{groups}'")
         return
 
     label_names = build_label_names(groups)

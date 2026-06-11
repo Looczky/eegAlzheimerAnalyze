@@ -1,0 +1,22 @@
+=== ds003490 (Parkinson, UNM/Cavanagh) — podsumowanie ===
+Group: PD / CTL. PD nagrani 2x (ses-01/ses-02 = ON/OFF leki, naprzemiennie).
+Do porównania PD vs CTL na eyes-closed używamy sesji PD OFF (stan bez leków).
+
+Liczność grup:
+  PD: 25
+  CTL: 25
+
+Średni wiek (lata):
+  PD: 69.7 ± 8.7 (min 49, max 83)
+  CTL: 69.3 ± 9.6 (min 48, max 84)
+
+Rozkład płci:
+sex    Kobieta  Mężczyzna
+Group                    
+CTL          9         16
+PD           9         16
+
+Projekt leków (PD): kolejność ON/OFF względem sesji
+sess1_Med  sess2_Med
+OFF        ON           12
+ON         OFF          13

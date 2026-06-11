@@ -62,6 +62,7 @@ GROUP_NAMES = {
     'A': 'Alzheimer',
     'C': 'Zdrowi',
     'F': 'FTD',
+    'P': 'Parkinson',
 }
 
 
@@ -324,7 +325,7 @@ def save_run_metadata(run_dir: str, args, augmentor, tta_augmentor,
             "label_smoothing": args.label_smoothing,
             "focal_gamma":     1.5,
             "class_weights":   not args.no_class_weights,
-            "scheduler":       "warmup(10ep, start_factor=0.1) + CosineAnnealingLR(eta_min=1e-6) → SWALR",
+            "scheduler":       f"warmup({args.warmup_epochs}ep, start_factor=0.1) + CosineAnnealingLR(eta_min=1e-6) → SWALR",
             "swa": {
                 "enabled":   True,
                 "swa_start": max(int(args.epochs * 0.75), 1),
@@ -367,6 +368,8 @@ def parse_arguments():
     parser.add_argument("--d-model", type=int, default=64)
     parser.add_argument("--n-heads", type=int, default=2)
     parser.add_argument("--label-smoothing", type=float, default=0.0)
+    parser.add_argument("--warmup-epochs", type=int, default=10,
+                        help="LinearLR warmup length before cosine annealing")
     parser.add_argument("--no-aug", action="store_true",
                         help="Disable train-time data augmentation (clean baseline / ablation)")
     parser.add_argument("--no-tta", action="store_true",
@@ -380,7 +383,7 @@ def parse_arguments():
 
 def setup_data(args, fold_idx, num_classes, idx_to_name):
     """Sets up datasets, class weights, and DataLoaders for a specific fold."""
-    data_source = f"preprocessed_data_derived_{args.groups}" if args.derived else "preprocessed_data"
+    data_source = f"preprocessed_data_derived_{args.groups}" if args.derived else f"preprocessed_data_{args.groups}"
     prep_dir = os.path.join(PROJECT_ROOT, data_source, f"fold_{fold_idx}")
 
     paths = {
@@ -642,7 +645,7 @@ def main():
 
         # Scheduler: warmup → cosine (until SWA), then SWALR.
         swa_start    = max(int(args.epochs * 0.75), 1)
-        warmup_iters = min(10, max(args.epochs - 1, 1))
+        warmup_iters = min(args.warmup_epochs, max(args.epochs - 1, 1))
         cosine_iters = max(swa_start - warmup_iters, 1)
         warmup = LinearLR(optimizer, start_factor=0.1, total_iters=warmup_iters)
         cosine = CosineAnnealingLR(optimizer, T_max=cosine_iters, eta_min=1e-6)

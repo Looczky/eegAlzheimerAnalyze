@@ -1,0 +1,18 @@
+=== ds004584 (Parkinson) — podsumowanie participants.tsv ===
+Kodowanie TYPE: 1 = PD (Parkinson), 0 = Control (zdrowi)
+
+Liczność grup:
+  PD: 100
+  Control: 49
+  RAZEM: 149
+
+Średni wiek (lata):
+  PD: 68.5 ± 8.1 (min 48, max 86)
+  Control: 70.9 ± 7.6 (min 52, max 86)
+  OGÓŁEM: 69.3 ± 8.0
+
+Rozkład płci:
+GENDER    F   M
+GROUP          
+Control  23  26
+PD       32  68

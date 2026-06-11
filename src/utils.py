@@ -486,7 +486,7 @@ def unique_sorted_string(s):
     
     sorted_str = "".join(sorted(s))
     
-    allowed = set("AFC")
+    allowed = set("AFCP")  # A=Alzheimer, F=FTD, C=Healthy, P=Parkinson
     if not set(sorted_str).issubset(allowed):
         raise argparse.ArgumentTypeError(f"Characters must only be from {allowed}")
         
