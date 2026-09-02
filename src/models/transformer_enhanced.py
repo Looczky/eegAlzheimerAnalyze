@@ -41,9 +41,13 @@ class MultiScaleTemporalConv(nn.Module):
 
 
 class EnhancedTransformerCNNCLS(nn.Module):
-    def __init__(self, n_channels, d_model=64, n_heads=2, n_classes=3):
+    def __init__(self, n_channels, d_model=64, n_heads=2, n_classes=3, input_pool_k=4):
         super().__init__()
-        self.input_pool = nn.AvgPool1d(kernel_size=4, stride=4)
+        # input_pool decymuje surowy sygnał PRZED konwolucją. Dobrane pod 500 Hz
+        # (AvgPool(4) → 125 Hz efektywne). Dla danych 128 Hz ustaw input_pool_k=1,
+        # inaczej Nyquist spada do 16 Hz i znikają beta/gamma.
+        self.input_pool = (nn.AvgPool1d(kernel_size=input_pool_k, stride=input_pool_k)
+                           if input_pool_k > 1 else nn.Identity())
         
         self.temporal_embedding = nn.Sequential(
             MultiScaleTemporalConv(n_channels, n_channels * 3),

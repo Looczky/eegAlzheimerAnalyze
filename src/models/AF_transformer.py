@@ -40,10 +40,13 @@ class PatchEmbedding(nn.Module):
     Converts raw EEG (batch, seq_len, n_channels) into a sequence of
     patch embeddings (batch, n_patches, d_model), then prepends a CLS token.
     """
-    def __init__(self, n_channels: int = 19, d_model: int = 32):
+    def __init__(self, n_channels: int = 19, d_model: int = 32, input_pool_k: int = 4):
         super().__init__()
+        # AvgPool decymuje surowy sygnał. Dobrane pod 500 Hz; dla 128 Hz użyj
+        # input_pool_k=1, inaczej Nyquist=16 Hz wycina beta/gamma.
         self.projection = nn.Sequential(
-            nn.AvgPool1d(kernel_size=4, stride=4),
+            (nn.AvgPool1d(kernel_size=input_pool_k, stride=input_pool_k)
+             if input_pool_k > 1 else nn.Identity()),
             # Temporal: depthwise conv over each channel independently
             nn.Conv1d(n_channels, n_channels * 2, kernel_size=15,
                       padding=7, groups=n_channels, bias=False),
@@ -177,9 +180,10 @@ class AFTransformer(nn.Module):
                  n_heads: int  = 2,
                  n_classes: int  = 2,
                  drop_p: float   = 0.3,
-                 expansion: int  = 4):
+                 expansion: int  = 4,
+                 input_pool_k: int = 4):
         super().__init__()
-        self.patch_embedding = PatchEmbedding(n_channels, d_model)
+        self.patch_embedding = PatchEmbedding(n_channels, d_model, input_pool_k=input_pool_k)
         self.transformer     = TransformerEncoder(depth, d_model,
                                                   num_heads=n_heads,
                                                   drop_p=drop_p,
