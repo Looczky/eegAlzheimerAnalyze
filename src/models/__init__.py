@@ -15,6 +15,7 @@ from models.transformer_spatial_graph import SpatialGraphTransformer
 from models.simple_cnn import SimpleCNN
 from models.OT import OT
 from models.transformer_enhanced import EnhancedTransformerCNNCLS
+from models.AF_transformer import AFTransformer
 
 # ---------------------------------------------------------------------------
 # Registry: add new architectures here
@@ -26,6 +27,7 @@ MODEL_REGISTRY = {
     'simple': SimpleCNN,
     "OT": OT,
     "enhanced": EnhancedTransformerCNNCLS,
+    "aft": AFTransformer,
 }
 
 

@@ -51,18 +51,62 @@ ZOOM_BAND = (3, 14)  # zbliżenie na theta/alfa
 # --------------------------------------------------------------------------- #
 # Wczytywanie danych
 # --------------------------------------------------------------------------- #
-def load_subject(participant_id: str):
-    """Wczytuje surowe EEG jednej osoby i stosuje lekkie czyszczenie."""
+def remove_ocular_ica(raw, n_components: int = 40, eog_chs=('Fp1', 'Fp2'),
+                      threshold: float = 3.0, seed: int = 42):
+    """Usuwa artefakty oczne (mruganie/ruch oczu) metodą ICA — in-place.
+
+    Surowe dane Parkinsona mają mruganie skoncentrowane w kanałach czołowych
+    Fp1/Fp2, co zawyża moc w paśmie delta ~10x (pik ~250 µV^2/Hz). To odpowiednik
+    czyszczenia ICA zastosowanego w derivatives/ zbioru Alzheimera, dzięki czemu
+    skale obu zbiorów stają się porównywalne.
+
+    ICA dopasowane jest na danych po filtracji; odrzucane są komponenty
+    skorelowane z Fp1/Fp2 (proxy EOG — zbiór nie ma osobnych elektrod EOG).
+    Potrzeba ~40 komponentów: przy mniejszej liczbie silny artefakt rozmywa się
+    na wiele komponentów i bywa niewykrywalny (np. sub-105). Walidacja na próbce
+    pokazała spadek delty do ~6–20 µV^2/Hz przy zachowanych pasmach alfa/beta.
+
+    Gdyby ICA się nie powiodło dla pojedynczej osoby, dane zostają bez zmian
+    (analiza nie jest przerywana).
+    """
+    eog_present = [ch for ch in eog_chs if ch in raw.ch_names]
+    if not eog_present:
+        return raw
+    try:
+        n_comp = min(n_components, len(raw.ch_names) - 2)  # < rank (avg-ref: -1)
+        ica = mne.preprocessing.ICA(n_components=n_comp, method='fastica',
+                                    max_iter='auto', random_state=seed)
+        ica.fit(raw)
+        bad = set()
+        for ch in eog_present:
+            idx, _ = ica.find_bads_eog(raw, ch_name=ch, threshold=threshold,
+                                       verbose=False)
+            bad.update(idx)
+        ica.exclude = sorted(bad)
+        ica.apply(raw, verbose=False)
+    except Exception as exc:  # zabezpieczenie: jedna trudna osoba nie psuje całości
+        print(f'  [ICA pominięte: {exc}]', flush=True)
+    return raw
+
+
+def load_subject(participant_id: str, apply_ica: bool = True):
+    """Wczytuje surowe EEG jednej osoby i stosuje lekkie czyszczenie.
+
+    Domyślnie usuwa też artefakty oczne (ICA, patrz remove_ocular_ica), aby skala
+    mocy była porównywalna z oczyszczonym zbiorem Alzheimera.
+    """
     set_path = DATA_ROOT / participant_id / 'eeg' / f'{participant_id}_task-Rest_eeg.set'
     raw = mne.io.read_raw_eeglab(set_path, preload=True, verbose=False)
     raw.pick_types(eeg=True)
     raw.notch_filter(60, verbose=False)
     raw.filter(PSD_FMIN, PSD_FMAX, verbose=False)
     raw.set_eeg_reference('average', verbose=False)
+    if apply_ica:
+        remove_ocular_ica(raw)
     return raw
 
 
-def compute_all(df_meta: pd.DataFrame):
+def compute_all(df_meta: pd.DataFrame, apply_ica: bool = True):
     """Jeden przebieg po danych: liczy PSD (Welch) dla każdej osoby.
 
     Liczba kanałów różni się między osobami (60–66: dodatkowe elektrody I1/I2/Iz,
@@ -80,7 +124,7 @@ def compute_all(df_meta: pd.DataFrame):
     for n, row in enumerate(df_meta.itertuples(index=False), start=1):
         pid = row.participant_id
         print(f'[{n}/{len(df_meta)}] {pid} ({row.GROUP}) ...', flush=True)
-        raw = load_subject(pid)
+        raw = load_subject(pid, apply_ica=apply_ica)
 
         spectrum = raw.compute_psd(
             method='welch',
@@ -190,11 +234,21 @@ def analyze_demographics(df_meta: pd.DataFrame, save_dir: Path):
 # --------------------------------------------------------------------------- #
 # 2. PSD per grupa
 # --------------------------------------------------------------------------- #
-def plot_group_psd(records, freqs, save_dir: Path):
+def plot_group_psd(records, freqs, save_dir: Path, ylim=None,
+                   fname='group_psd_combined.svg'):
+    """Średnie widmo PSD per grupa (pełne pasmo + zbliżenie theta/alfa).
+
+    ylim: opcjonalny (dolny, górny) limit osi Y wspólny dla obu paneli. Bez
+    niego górny panel autoskaluje się do piku w delcie (~250 µV^2/Hz, w dużej
+    mierze artefakty surowych danych); z limitem (np. 0–32) skala staje się
+    porównywalna z oczyszczonym zbiorem Alzheimera.
+    """
     group_psd = {g: group_avg_psd(records, g) for g in GROUP_ORDER}
     zoom = (freqs >= ZOOM_BAND[0]) & (freqs <= ZOOM_BAND[1])
 
     fig, (ax_all, ax_band) = plt.subplots(2, 1, figsize=(8.27, 6))
+
+    title_suffix = f' (oś Y ≤ {ylim[1]:g})' if ylim else ''
 
     # Górny panel: pełne pasmo
     for g in GROUP_ORDER:
@@ -203,7 +257,7 @@ def plot_group_psd(records, freqs, save_dir: Path):
                     color=GROUP_COLORS[g], label=g)
     ax_all.set_xlabel('Częstotliwość (Hz)')
     ax_all.set_ylabel('Gęstość mocy widmowej ($\\frac{\\mu V^2}{Hz}$)')
-    ax_all.set_title('Średnia gęstość mocy widmowej między grupami')
+    ax_all.set_title('Średnia gęstość mocy widmowej między grupami' + title_suffix)
     ax_all.grid(alpha=0.3)
     ax_all.legend()
 
@@ -214,12 +268,16 @@ def plot_group_psd(records, freqs, save_dir: Path):
                      markersize=5, color=GROUP_COLORS[g], label=g)
     ax_band.set_xlabel('Częstotliwość (Hz)')
     ax_band.set_ylabel('Gęstość mocy widmowej ($\\frac{\\mu V^2}{Hz}$)')
-    ax_band.set_title('Zbliżenie na pasma theta oraz alfa')
+    ax_band.set_title('Zbliżenie na pasma theta oraz alfa' + title_suffix)
     ax_band.grid(alpha=0.3)
     ax_band.legend()
 
+    if ylim is not None:
+        ax_all.set_ylim(*ylim)
+        ax_band.set_ylim(*ylim)
+
     plt.tight_layout()
-    plt.savefig(save_dir / 'group_psd_combined.svg', format='svg', bbox_inches='tight')
+    plt.savefig(save_dir / fname, format='svg', bbox_inches='tight')
     plt.close()
 
 
@@ -308,6 +366,8 @@ def main():
     parser = argparse.ArgumentParser(description='Analiza EEG Parkinsona (ds004584)')
     parser.add_argument('--limit', type=int, default=None,
                         help='Maksymalna liczba osób na grupę (do szybkiego testu).')
+    parser.add_argument('--no-ica', action='store_true',
+                        help='Wyłącz usuwanie artefaktów ocznych metodą ICA.')
     args = parser.parse_args()
 
     os.makedirs(RESULTS_DIR, exist_ok=True)
@@ -328,10 +388,15 @@ def main():
     analyze_demographics(df_meta, RESULTS_DIR)
 
     # Wczytanie EEG + PSD (jeden przebieg)
-    records, freqs, ch_names = compute_all(df_meta)
+    print(f'Usuwanie artefaktów ocznych (ICA): {"WYŁĄCZONE" if args.no_ica else "włączone"}')
+    records, freqs, ch_names = compute_all(df_meta, apply_ica=not args.no_ica)
 
     # 2-5. Wykresy widmowe
     plot_group_psd(records, freqs, RESULTS_DIR)
+    # Wersja z osią Y obciętą do 32 µV^2/Hz — porównywalna skalą ze zdrowymi
+    # z oczyszczonego zbioru Alzheimera (bez dominującego piku w delcie)
+    plot_group_psd(records, freqs, RESULTS_DIR, ylim=(0, 32),
+                   fname='group_psd_combined_ylim32.svg')
     plot_channel_psd(records, freqs, ch_names, RESULTS_DIR)
     plot_tar_boxplot(records, freqs, RESULTS_DIR)
     plot_relative_band_power(records, freqs, RESULTS_DIR)

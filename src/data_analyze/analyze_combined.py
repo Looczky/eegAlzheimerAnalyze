@@ -25,6 +25,7 @@ Uruchomienie:
 """
 
 import os
+import sys
 import argparse
 from pathlib import Path
 
@@ -67,6 +68,24 @@ GROUP_COLORS = {
 ALZ_GROUP_MAP = {'A': 'AD', 'F': 'FTD', 'C': 'ZDR_z1'}
 HEALTHY = ('ZDR_z1', 'ZDR_z2')
 
+# 10 kanałów wspólnych z EMOTIV EPOC X (te same co w tar_with_bci.py / porównaniach BCI).
+COMMON10 = ['F3', 'F4', 'F7', 'F8', 'T7', 'T8', 'P7', 'P8', 'O1', 'O2']
+COMMON10_IDX = [CANON19.index(ch) for ch in COMMON10]
+
+# Wykres słupkowy względnej mocy pasm (wzorzec: BCI_cortex/porownanie_pasma_slupki.py).
+# Polskie etykiety + kolory + kolejność jak na referencyjnej figurze.
+BAR_ORDER = ['ZDR_z1', 'ZDR_z2', 'AD', 'FTD', 'PD', 'BCI_nocal', 'BCI_cal']
+BAR_DISPLAY = {'ZDR_z1': 'Zdrowi (Alzheimer)', 'ZDR_z2': 'Zdrowi (Parkinson)',
+               'AD': 'Alzheimer', 'FTD': 'FTD', 'PD': 'Parkinson',
+               'BCI_nocal': 'Zdrowi (zeb. ręcznie, bez kal.)',
+               'BCI_cal': 'Zdrowi (zeb. ręcznie, z kal.)'}
+BAR_COLORS = {'ZDR_z1': 'tab:cyan', 'ZDR_z2': 'tab:blue', 'AD': 'tab:green',
+              'FTD': 'tab:purple', 'PD': 'tab:orange',
+              'BCI_nocal': 'tab:brown', 'BCI_cal': 'tab:pink'}
+BCI_FSHIFT_HZ = -1.5  # kalibracja widma EMOTIV w lewo (jak w tar_with_bci.py)
+# BEZ delty (niewiarygodna, m.in. na EPOC X) — usunięta z licznika i mianownika udziału %.
+REL_BANDS = [('Theta', 'theta'), ('Alfa', 'alpha'), ('Beta', 'beta')]
+
 
 # --------------------------------------------------------------------------- #
 def finalize(raw):
@@ -108,6 +127,13 @@ def welch_psd(raw):
 def band_power(mean_psd, freqs, band):
     idx = np.where((freqs >= band[0]) & (freqs <= band[1]))[0]
     return float(np.mean(mean_psd[idx]))
+
+
+def band_power_sum(mean_psd, freqs, band):
+    """Całkowita (scałkowana) moc w paśmie — suma po binach. Do udziału % pasma
+    (porównywalne z BCI_cortex/porownanie_pasma_slupki.py; uwzględnia szerokość pasma)."""
+    idx = np.where((freqs >= band[0]) & (freqs < band[1]))[0]
+    return float(np.sum(mean_psd[idx]))
 
 
 def compute_records(alz_meta, park_meta, limit=None):
@@ -226,6 +252,79 @@ def plot_relative_bands(records, freqs, save_dir):
     plt.close()
 
 
+def _rel_vec_from_psd(mean_psd, freqs):
+    """Wektor udziałów % [Theta, Alfa, Beta] (BEZ delty) z uśrednionego po kanałach PSD."""
+    powers = np.array([band_power_sum(mean_psd, freqs, BANDS[key]) for _, key in REL_BANDS])
+    return 100.0 * powers / powers.sum()
+
+
+def bci_rel_bands(bci_root, fshift=0.0):
+    """Udziały % pasm dla BCI_Cortex: per zadanie na 10 wspólnych kanałach (clean +
+    opcjonalny shift), uśrednione per osoba. Zwraca listę wektorów [3] (po jednym na osobę)."""
+    bci_root = Path(bci_root)
+    sys.path.insert(0, str(bci_root))
+    from analiza.wczytywanie import (find_sessions, load_raw, add_tasks,  # noqa: E402
+                                     interval_marker_path, task_intervals, session_label)
+    from analiza.czyszczenie import clean          # noqa: E402
+    from tar_with_bci import freq_shift_raw, COMMON_BCI  # noqa: E402
+
+    per_subj = {}
+    for f in find_sessions(str(bci_root / 'data')):
+        subj, _ = session_label(f)
+        raw = add_tasks(load_raw(f), interval_marker_path(f))
+        intervals = task_intervals(raw)
+        raw_clean, _ = clean(raw)
+        if fshift:
+            freq_shift_raw(raw_clean, fshift)
+        picks = [c for c in COMMON_BCI if c in raw_clean.ch_names]
+        for label, onset, dur in intervals:
+            tmax = min(onset + dur, raw_clean.times[-1])
+            if tmax - onset < 4.0:
+                continue
+            seg = raw_clean.copy().crop(tmin=onset, tmax=tmax)
+            sp = seg.compute_psd(method='welch', fmin=1, fmax=40,
+                                 n_fft=int(4 * seg.info['sfreq']), picks=picks, verbose='ERROR')
+            psd, fr = sp.get_data(return_freqs=True)
+            per_subj.setdefault(subj, []).append(_rel_vec_from_psd(psd.mean(axis=0), fr))
+    return [np.mean(v, axis=0) for v in per_subj.values() if v]  # średnia po zadaniach
+
+
+def plot_relative_bands_common(records, freqs, save_dir, extra_groups=None):
+    """Słupki względnej mocy pasm (Theta/Alfa/Beta, BEZ delty) na 10 WSPÓLNYCH kanałach.
+    Moc względna = udział % danego pasma w sumie 3 pasm, liczony PER OSOBA, potem średnia
+    w grupie ± SEM. Odwzorowuje BCI_cortex/porownanie_pasma_slupki.py.
+    extra_groups: {kod_grupy: [wektory[3] per osoba]} — np. dograne grupy BCI_Cortex."""
+    per_group = {g: [] for g in BAR_ORDER}
+    for r in records:
+        if r['group'] not in per_group:
+            continue
+        mp = r['psd'][COMMON10_IDX, :].mean(axis=0)              # średnia po 10 kanałach
+        per_group[r['group']].append(_rel_vec_from_psd(mp, freqs))
+    for g, vecs in (extra_groups or {}).items():
+        per_group.setdefault(g, []).extend(vecs)
+
+    order = [g for g in BAR_ORDER if len(per_group.get(g, []))]
+    x = np.arange(len(REL_BANDS))
+    width = 0.8 / len(order)
+    fig, ax = plt.subplots(figsize=(15, 6.5))
+    for i, g in enumerate(order):
+        arr = np.array(per_group[g])
+        mean, sem = arr.mean(axis=0), arr.std(axis=0) / np.sqrt(len(arr))
+        ax.bar(x + (i - (len(order) - 1) / 2) * width, mean, width, yerr=sem,
+               capsize=3, color=BAR_COLORS[g], label=f'{BAR_DISPLAY[g]} (n={len(arr)})')
+
+    ax.set_xticks(x)
+    ax.set_xticklabels([lab for lab, _ in REL_BANDS])
+    ax.set_ylabel('Moc względna [%]')
+    ax.set_xlabel('Pasmo EEG')
+    ax.set_title('Porównanie względnej mocy pasm EEG (10 kanałów wspólnych, bez delty)')
+    ax.grid(True, axis='y', alpha=0.3)
+    ax.legend(fontsize=8, ncol=2)
+    fig.tight_layout()
+    fig.savefig(save_dir / 'relative_band_power_common_nodelta.svg')
+    plt.close(fig)
+
+
 def plot_bands_boxplots(records, freqs, save_dir, normalize=True):
     """Boxploty mocy każdego pasma osobno (rozkłady 5 grup).
     normalize=True -> względna (porównywalna między zbiorami),
@@ -284,6 +383,10 @@ def band_stats(df_rel, save_dir):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--limit', type=int, default=None, help='Maks. osób na grupę (test).')
+    parser.add_argument('--bci-root', default='/home/luki/Documents/projects/BCI_cortex',
+                        help='Katalog projektu BCI_cortex (dane zebrane ręcznie).')
+    parser.add_argument('--no-bci', action='store_true',
+                        help='Nie dołączaj grup BCI_Cortex do wykresu względnej mocy pasm.')
     args = parser.parse_args()
 
     os.makedirs(RESULTS_DIR, exist_ok=True)
@@ -293,8 +396,22 @@ def main():
     records, freqs = compute_records(alz_meta, park_meta, limit=args.limit)
 
     df_tar = plot_tar(records, freqs, RESULTS_DIR)
+    # Dograne grupy z danych zebranych ręcznie (BCI_Cortex): bez kalibracji i z kal. -1.5 Hz.
+    extra = None
+    if not args.no_bci:
+        try:
+            print('\n  [BCI] liczę udziały pasm (bez kalibracji)...', flush=True)
+            nocal = bci_rel_bands(args.bci_root, fshift=0.0)
+            print(f'  [BCI] liczę udziały pasm (kal. {BCI_FSHIFT_HZ:+g} Hz)...', flush=True)
+            cal = bci_rel_bands(args.bci_root, fshift=BCI_FSHIFT_HZ)
+            extra = {'BCI_nocal': nocal, 'BCI_cal': cal}
+            print(f'  [BCI] osób: bez kal.={len(nocal)}, z kal.={len(cal)}')
+        except Exception as e:  # brak projektu BCI / danych -> pomiń, nie wywalaj całości
+            print(f'  [BCI] pominięto (── {e}); wykres bez grup ręcznych.')
+
     plot_group_psd(records, freqs, RESULTS_DIR)
     plot_relative_bands(records, freqs, RESULTS_DIR)
+    plot_relative_bands_common(records, freqs, RESULTS_DIR, extra_groups=extra)  # 10 wspólnych, bez delty
     df_rel = plot_bands_boxplots(records, freqs, RESULTS_DIR, normalize=True)   # cross-study = tylko znormalizowane
     band_stats(df_rel, RESULTS_DIR)
 
