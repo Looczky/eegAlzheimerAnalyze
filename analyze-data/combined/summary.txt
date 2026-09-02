@@ -1,0 +1,10 @@
+=== Zharmonizowane TAR (theta/alfa), eyes-closed, 19 ch, avg-ref ===
+
+  AD     : mediana 2.59 | średnia 2.48 ± 1.58 (n=36)
+  FTD    : mediana 1.25 | średnia 1.71 ± 1.34 (n=23)
+  ZDR_z1 : mediana 0.45 | średnia 0.89 ± 1.21 (n=29)
+  PD     : mediana 0.58 | średnia 1.21 ± 1.28 (n=25)
+  ZDR_z2 : mediana 0.93 | średnia 1.43 ± 1.90 (n=25)
+
+Kluczowy test porównywalności: dwie grupy zdrowe powinny być teraz zbliżone.
+  ZDR_z1 (Alz) mediana=0.45  vs  ZDR_z2 (Park) mediana=0.93
