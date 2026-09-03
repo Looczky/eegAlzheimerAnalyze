@@ -64,10 +64,13 @@ def load_raw_alz(participant, is_derived):
     raw = read_raw_bids(bids_path, verbose=False)
     raw.load_data(verbose=False)
     raw.pick(CANON19)
+    
+    # Always filter baseline drift and apply average reference, even on derived data
+    raw.filter(1., 40., verbose=False)
     if not is_derived:
-        raw.filter(1., 40., verbose=False)
         raw.notch_filter(50, verbose=False)
-        raw.set_eeg_reference("average", verbose=False)
+    raw.set_eeg_reference("average", verbose=False)
+    
     return raw
 
 
@@ -100,7 +103,13 @@ def process_recording_to_tmp(raw, label, rec_id, tmp_dir, reject):
             onset=raw.annotations.onset, duration=raw.annotations.duration,
             description=new_desc, orig_time=raw.annotations.orig_time))
 
-    epochs = mne.make_fixed_length_epochs(raw, duration=10.0, overlap=5.0, preload=True, verbose=False)
+    epochs = mne.make_fixed_length_epochs(
+        raw, 
+        duration=10.0, 
+        overlap=5.0, 
+        preload=True, 
+        verbose=False,
+    )
     epochs.drop_bad(reject=reject, verbose=False)
 
     X = epochs.get_data(verbose=False)   # (epoki, kanały, czas)

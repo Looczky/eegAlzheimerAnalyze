@@ -57,6 +57,7 @@ def parse_args():
                         help="Disable train-time data augmentation (clean baseline / ablation)")
     parser.add_argument('--no-tta', action='store_true',
                         help="Disable test-time augmentation (use only the clean forward pass)")
+    parser.add_argument('--derived', action='store_true')
     return parser.parse_args()
 
 
@@ -77,8 +78,11 @@ def build_label_map(groups: str):
 
 # ── Data Loading ──────────────────────────────────────────────────────────
 
-def load_data(groups: str, fold_id: int):
-    data_path = PROJECT_ROOT / f'preprocessed_data_derived_{groups}'
+def load_data(groups: str, fold_id: int, derived: bool = False):
+    if derived:
+        data_path = PROJECT_ROOT / f'preprocessed_data_derived_{groups}'
+    else:
+        data_path = PROJECT_ROOT / f'preprocessed_data_{groups}'
     fold_dir  = data_path / f"fold_{fold_id}"
 
     train_paths = (fold_dir / "train_X.npy", fold_dir / "train_y.npy")
@@ -470,7 +474,7 @@ def main():
         print(f"==================== FOLD {fold} ====================")
 
         train_data, test_data, test_subjects = load_data(
-            groups=args.groups, fold_id=fold
+            groups=args.groups, fold_id=fold, derived=args.derived
         )
         train_loader, test_loader = get_data_loaders(
             train_data, test_data, batch_size=128
