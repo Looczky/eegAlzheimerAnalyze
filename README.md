@@ -10,6 +10,7 @@
 6. [Trenowanie modelu](#trenowanie-modelu)
 7. [Generowanie wykresów danych](#generowanie-wykresów-danych)
 8. [Dodawanie modeli AI](#dodawanie-modeli-ai)
+9. [Testowanie modelu na danych empirycznych](#testowanie-modelu-na-danych-empirycznych)
 
 ## Opis
 To repozytorium skupia się na trenowaniu modeli AI na uprzednio pobranych ogólnodostępnych danych. Do treningu wykorzystano zbiory:
@@ -203,3 +204,72 @@ Folder `src/data_analyze` zawiera skrypty analizujące zbiory danych i zawiera n
 Modele AI umiejscowione są w folderze `src/models`. 
 
 Aby udostępnić model w module, należy zaimportować go w pliku `src/models/__init__.py` oraz umieścić w rejestrze `MODEL_REGISTRY` z unikalną nazwą.
+
+## Testowanie modelu na danych empirycznych
+Skrypt `src/infer_bci_cortex.py` stworzony jest do testowania istniejącego modelu na danych z projektu BCI_cortex (wymagane jest istniejące repozytorium BCI_cortex wraz z danymi).
+
+Skrypt polega na wczytaniu danych bezpośrednio z innego repozytorium (to należałoby pilnie zmienić!), a następnie wykonaniu preprocessingu oraz testu na wytrenowanych uprzednio modelach.
+
+W stałej `MODELS` definiujemy istniejące modele, na których chcemy sprawdzić dokładność.
+
+Przykład:
+
+```python
+MODELS = {
+    "ot03": dict(ckpt=PROJECT_ROOT / "results" / "OT-03_x3" / "best_model_fold_1.pt",
+                 class_names=["Zdrowi", "FTD"],      healthy_idx=0, tag="OT-03_fold1"),
+    ...
+}
+```
+
+Powyżej zdefiniowaliśmy model, któremu przypisaliśmy nazwę **ot03**, zdefiniowaliśmy
+ścieżkę do modelu z najlepszym checkpointem w zmiennej **ckpt**, nazwy klas, na których został wytrenowany (**Zdrowi**, **FTD**), id grupy kontrolnej (osób zdrowych): tutaj **0**, analogicznie do numeru **class_names** oraz tag **OT-03_fold1**, który będzie nazwą folderu identyfikującą dany test.
+
+### Uruchamianie inferencji
+
+Skrypt korzysta z danych BCI_cortex oraz zarejestrowanych checkpointów modeli OT. Repozytorium BCI_cortex powinno znajdować się domyślnie w:
+
+`/home/luki/Documents/projects/BCI_cortex`
+
+Przykładowe uruchomienia:
+
+```bash
+# Oba modele, mapowanie AF3/AF4 i wszystkie foldy CV
+uv run src/infer_bci_cortex.py
+
+# Tylko model OT-03, jedna osoba
+uv run src/infer_bci_cortex.py --models ot03 --subj subj00
+
+# Tylko wspólne kanały, bez mapowania AF3/AF4
+uv run src/infer_bci_cortex.py --no-map-af
+
+# Z usuwaniem artefaktów ocznych oraz kontrolą jakości danych
+uv run src/infer_bci_cortex.py --ica --qc --qc-grade C
+```
+
+Skrypt dzieli dane na okna 10-sekundowe z przesunięciem 5 sekund, resampluje je do 500 Hz, stosuje filtr pasmowy 4-45 Hz, a następnie wykonuje predykcję ensemble (wynik uśredniony z kilku modeli). Domyślnie używane jest 12 rzeczywistych kanałów: 10 wspólnych z układem CANON19 oraz przybliżenia `AF3 -> Fp1` i `AF4 -> Fp2`. Brakujące kanały CANON19 są wypełniane zerami. Wyniki są agregowane dla próbek, sesji i osób.
+
+#### Flagi
+
+- **`--bci-root {ścieżka}`** - ścieżka do repozytorium BCI_cortex.
+- **`--models {lista}`** - modele z rejestru `MODELS`, rozdzielone przecinkami. Dostępne domyślnie: `ot03,otac`.
+- **`--subj {subj}`** - przetwarzanie tylko jednej osoby, np. `subj00`.
+- **`--no-map-af`** - wyłączenie mapowania `AF3/AF4` na `Fp1/Fp2`; pozostaje 10 wspólnych kanałów.
+- **`--ica`** - usunięcie artefaktów ocznych za pomocą ICA, dopasowanego raz dla każdej sesji.
+- **`--folds {lista}`** - foldy CV używane w ensemble, np. `0,1,2,3,4`.
+- **`--exclude {lista}`** - sesje pomijane ręcznie w formacie `subj/sesja`, np. `subj00/sesja_02,subj01/sesja_01`.
+- **`--qc`** - odrzucenie sesji i zadań oznaczonych jako wadliwe w raportach jakości BCI_cortex.
+- **`--qc-grade {lista}`** - oceny odrzucane przez `--qc`; domyślnie `B,C`, można użyć np. `C`.
+- **`--band {lo,hi}`** - dolna i górna częstotliwość filtra w Hz; domyślnie `4,45`. Wartość `0,0` wyłącza filtrację.
+- **`--fshift {Hz}`** - przesunięcie widma, np. `-1.5`; domyślnie `0`.
+- **`--shift-first`** - wykonanie przesunięcia widma przed filtrowaniem. Tej opcji należy używać razem z odpowiednim pasmem, np. `--band 2.5,45`.
+
+Domyślnie pomijana jest sesja `subj00/sesja_02`. Można to zmienić, podając własną wartość `--exclude` albo pustą wartość, jeśli wszystkie sesje mają zostać uwzględnione.
+
+Wyniki każdego modelu są zapisywane w folderze `results/bci_cortex_{model}_ens{n}_{konfiguracja}/` i obejmują:
+
+- `predictions_samples.csv` - predykcje dla pojedynczych okien,
+- `predictions_sessions.csv` - głosowanie większościowe dla sesji,
+- `predictions_subjects.csv` - agregacja wyników dla osób,
+- `confusion_matrix_samples.png`, `confusion_matrix_sessions.png` i `confusion_matrix_subjects.png` - macierze pomyłek.
+
